@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Pencil, Trash2, Search, FileQuestion, Loader2, Upload, FileDown, ImageIcon, X } from "lucide-react";
+import { Plus, Pencil, Trash2, Search, FileQuestion, Loader2, Upload, FileDown, ImageIcon, X, Sparkles } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -230,6 +230,13 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
   const imageFileRef = useRef<HTMLInputElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<CbtQuestionRow | null>(null);
 
+  // bulk delete (tick rows → delete selected in one go)
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  // bulk import dialog
+
   // bulk import dialog
   const [importOpen, setImportOpen] = useState(false);
   const [importSubject, setImportSubject] = useState("");
@@ -237,6 +244,20 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
   const [importText, setImportText] = useState("");
   const [importing, setImporting] = useState(false);
   const importFileRef = useRef<HTMLInputElement>(null);
+
+
+  // AI generate dialog
+  const [genOpen, setGenOpen] = useState(false);
+  const [genSubject, setGenSubject] = useState("");
+  const [genClass, setGenClass] = useState("all");
+  const [genTopic, setGenTopic] = useState("");
+  const [genDifficulty, setGenDifficulty] = useState("Medium");
+  const [genCount, setGenCount] = useState("10");
+  const [generating, setGenerating] = useState(false);
+  const [genStatus, setGenStatus] = useState("");
+  const [genResults, setGenResults] = useState<(ParsedQuestion & { selected: boolean })[]>([]);
+  const [genRemaining, setGenRemaining] = useState<number | null>(null);
+  const [savingGen, setSavingGen] = useState(false);
 
   const loadQuestions = useCallback(async (opts?: { subject?: string; class?: string; type?: string; search?: string }) => {
     setLoading(true);
@@ -251,6 +272,12 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       if (!res.ok || !json.success) throw new Error(json.message || "Failed to load questions");
       setQuestions(json.data.questions);
       setStats(json.data.stats);
+      // Drop ticked ids that no longer exist in the freshly loaded list
+      setSelectedIds((prev) => {
+        if (prev.size === 0) return prev;
+        const present = new Set((json.data.questions as CbtQuestionRow[]).map((q) => q.id));
+        return new Set(Array.from(prev).filter((id) => present.has(id)));
+      });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to load questions");
     } finally {
@@ -268,6 +295,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
   }, [searchInput]);
 
   useEffect(() => {
+    setSelectedIds(new Set()); // changing filters invalidates the selection
     loadQuestions({ subject: fSubject, class: fClass, type: fType, search });
   }, [fSubject, fClass, fType, search, loadQuestions]);
 
@@ -386,6 +414,51 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
     }
   };
 
+  // ── Bulk delete ──
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allSelected = questions.length > 0 && questions.every((q) => selectedIds.has(q.id));
+  const someSelected = selectedIds.size > 0 && !allSelected;
+
+  const toggleSelectAll = () => {
+    setSelectedIds(allSelected ? new Set() : new Set(questions.map((q) => q.id)));
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.size === 0) return;
+    setBulkDeleting(true);
+    try {
+      const res = await fetch("/api/cbt/questions/bulk-delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: Array.from(selectedIds) }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.message || "Bulk delete failed");
+      const deleted = json.data?.deleted ?? 0;
+      const skipped = json.data?.skipped ?? 0;
+      toast.success(
+        skipped > 0
+          ? `Deleted ${deleted} question(s) — ${skipped} skipped (linked to exams)`
+          : `Deleted ${deleted} question(s)`
+      );
+      setBulkConfirmOpen(false);
+      setSelectedIds(new Set());
+      loadQuestions({ subject: fSubject, class: fClass, type: fType, search });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Bulk delete failed");
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
   // ── Bulk import ──
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -442,6 +515,84 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
     }
   };
 
+  // ── AI generate ──
+  const handleGenerate = async () => {
+    if (!genSubject) { toast.error("Select a subject"); return; }
+    if (!genTopic.trim()) { toast.error("Enter a topic"); return; }
+    setGenerating(true);
+    setGenStatus("Contacting AI...");
+    setGenResults([]);
+    try {
+      const res = await fetch("/api/cbt/questions/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: genSubject,
+          class: genClass === "all" ? "" : genClass,
+          topic: genTopic,
+          difficulty: genDifficulty,
+          count: parseInt(genCount, 10) || 10,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.message || "Generation failed");
+      const questions = (json.data?.questions || []) as {
+        text: string;
+        options: string[];
+        correctIndex: number;
+        explanation: string;
+      }[];
+      setGenResults(questions.map((q) => ({ ...q, type: "MCQ" as const, marks: 1, selected: true })));
+      setGenRemaining(typeof json.data?.remaining === "number" ? json.data.remaining : null);
+      toast.success(json.message || `Generated ${questions.length} question(s) — review below`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Generation failed");
+    } finally {
+      setGenerating(false);
+      setGenStatus("");
+    }
+  };
+
+  const toggleGenQuestion = (i: number) => {
+    setGenResults((rs) => rs.map((q, qi) => (qi === i ? { ...q, selected: !q.selected } : q)));
+  };
+
+  const handleSaveGenerated = async () => {
+    const selected = genResults.filter((q) => q.selected);
+    if (selected.length === 0) { toast.error("Tick at least one question"); return; }
+    setSavingGen(true);
+    try {
+      const res = await fetch("/api/cbt/questions/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: genSubject,
+          class: genClass === "all" ? "" : genClass,
+          questions: selected.map((q) => ({
+            text: q.text,
+            type: q.type,
+            options: q.options,
+            correctIndex: q.correctIndex,
+            marks: q.marks,
+            explanation: q.explanation,
+          })),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.message || "Import failed");
+      toast.success(json.message || "Questions added to the bank");
+      setGenOpen(false);
+      setGenResults([]);
+      setGenTopic("");
+      loadQuestions({ subject: fSubject, class: fClass, type: fType, search });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Import failed");
+    } finally {
+      setSavingGen(false);
+    }
+  };
+
+
   const setOption = (i: number, value: string) => {
     setForm((f) => {
       const options = [...f.options];
@@ -493,6 +644,14 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
               <SelectItem value="TRUE_FALSE">True/False</SelectItem>
             </SelectContent>
           </Select>
+          <Button variant="outline" onClick={() => { setGenSubject(fSubject !== "all" ? fSubject : ""); setGenClass(fClass); setGenResults([]); setGenOpen(true); }}>
+            <Sparkles className="size-4 text-violet-600" /> Generate with AI
+          </Button>
+          {selectedIds.size > 0 && (
+            <Button variant="destructive" onClick={() => setBulkConfirmOpen(true)} disabled={bulkDeleting}>
+              <Trash2 className="size-4" /> Delete selected ({selectedIds.size})
+            </Button>
+          )}
           <Button variant="outline" onClick={() => { setImportSubject(fSubject !== "all" ? fSubject : ""); setImportClass(fClass); setImportOpen(true); }}>
             <Upload className="size-4" /> Bulk Import
           </Button>
@@ -527,6 +686,13 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
               <Table>
                 <TableHeader>
                   <TableRow>
+                    <TableHead className="w-10">
+                      <Checkbox
+                        checked={allSelected ? true : someSelected ? "indeterminate" : false}
+                        onCheckedChange={toggleSelectAll}
+                        aria-label="Select all questions"
+                      />
+                    </TableHead>
                     <TableHead className="w-10">#</TableHead>
                     <TableHead>Question</TableHead>
                     <TableHead className="hidden md:table-cell">Subject</TableHead>
@@ -538,7 +704,14 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                 </TableHeader>
                 <TableBody>
                   {questions.map((q, i) => (
-                    <TableRow key={q.id}>
+                    <TableRow key={q.id} className={selectedIds.has(q.id) ? "bg-muted/50" : undefined}>
+                      <TableCell>
+                        <Checkbox
+                          checked={selectedIds.has(q.id)}
+                          onCheckedChange={() => toggleSelect(q.id)}
+                          aria-label={`Select question ${i + 1}`}
+                        />
+                      </TableCell>
                       <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
                       <TableCell className="max-w-sm">
                         <p className="truncate text-sm font-medium">
@@ -738,6 +911,125 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
         </DialogContent>
       </Dialog>
 
+      {/* AI generate dialog */}
+      <Dialog open={genOpen} onOpenChange={setGenOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Generate Practice Questions (AI)</DialogTitle>
+            <DialogDescription>
+              AI writes original JAMB/WAEC-style MCQs — nothing is copied from real past papers. Review before saving: you tick exactly what gets imported.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Subject *</Label>
+                <Select value={genSubject || undefined} onValueChange={setGenSubject}>
+                  <SelectTrigger><SelectValue placeholder="Select subject" /></SelectTrigger>
+                  <SelectContent>
+                    {subjects.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Class</Label>
+                <Select value={genClass} onValueChange={setGenClass}>
+                  <SelectTrigger><SelectValue placeholder="Any class" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Any class</SelectItem>
+                    {classes.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>Topic *</Label>
+              <Input
+                value={genTopic}
+                onChange={(e) => setGenTopic(e.target.value)}
+                placeholder="e.g. Quadratic equations, Photosynthesis, Tenses"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Difficulty</Label>
+                <Select value={genDifficulty} onValueChange={setGenDifficulty}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Easy">Easy — recall</SelectItem>
+                    <SelectItem value="Medium">Medium — JAMB/WAEC standard</SelectItem>
+                    <SelectItem value="Hard">Hard — analysis</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>How many</Label>
+                <Select value={genCount} onValueChange={setGenCount}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {["5", "10", "15", "20"].map((n) => <SelectItem key={n} value={n}>{n} questions</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {generating && (
+              <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" /> {genStatus || "Generating..."}
+              </div>
+            )}
+
+            {genResults.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm font-medium">Review {genResults.length} generated question(s)</p>
+                  <p className="text-xs text-muted-foreground">Untick any you don&apos;t want</p>
+                </div>
+                <div className="max-h-72 space-y-2 overflow-y-auto rounded-lg border p-2">
+                  {genResults.map((q, i) => (
+                    <div key={i} className={`rounded-md border p-2.5 text-sm ${q.selected ? "" : "opacity-50"}`}>
+                      <div className="flex items-start gap-2">
+                        <Checkbox checked={q.selected} onCheckedChange={() => toggleGenQuestion(i)} className="mt-0.5" />
+                        <p className="font-medium leading-snug">{i + 1}. {q.text}</p>
+                      </div>
+                      <div className="mt-1.5 grid gap-0.5 pl-6 text-xs text-muted-foreground">
+                        {q.options.map((o, oi) => (
+                          <span key={oi} className={oi === q.correctIndex ? "font-semibold text-emerald-600" : ""}>
+                            {String.fromCharCode(65 + oi)}. {o}{oi === q.correctIndex ? "  ✓" : ""}
+                          </span>
+                        ))}
+                      </div>
+                      {q.explanation && <p className="mt-1 pl-6 text-xs italic text-muted-foreground">{q.explanation}</p>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="sm:justify-between">
+            <span className="text-xs text-muted-foreground">
+              {genRemaining !== null ? `${genRemaining} AI batch(es) left today` : ""}
+            </span>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setGenOpen(false)} disabled={generating}>Close</Button>
+              <Button variant="secondary" onClick={handleGenerate} disabled={generating || savingGen || !genSubject || !genTopic.trim()}>
+                {generating ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+                Generate
+              </Button>
+              <Button onClick={handleSaveGenerated} disabled={generating || savingGen || genResults.filter((q) => q.selected).length === 0}>
+                {savingGen ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
+                Add {genResults.filter((q) => q.selected).length || ""} to bank
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+
       {/* Bulk import dialog */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
@@ -835,6 +1127,30 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction className="bg-red-600 hover:bg-red-700" onClick={handleDelete}>Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Bulk delete confirm */}
+      <AlertDialog open={bulkConfirmOpen} onOpenChange={setBulkConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {selectedIds.size} selected question{selectedIds.size === 1 ? "" : "s"}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes every ticked question from the bank.
+              <br /><br />
+              Questions linked to an exam cannot be deleted — they will be skipped automatically.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={bulkDeleting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-red-600 hover:bg-red-700"
+              onClick={handleBulkDelete}
+              disabled={bulkDeleting}
+            >
+              {bulkDeleting ? "Deleting..." : `Delete ${selectedIds.size}`}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
