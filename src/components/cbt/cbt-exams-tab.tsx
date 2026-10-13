@@ -139,6 +139,7 @@ export function ExamsTab({
   const [bankQuestions, setBankQuestions] = useState<CbtQuestionRow[]>([]);
   const [bankLoading, setBankLoading] = useState(false);
   const [bankSubject, setBankSubject] = useState("all");
+  const [bankSearch, setBankSearch] = useState("");
 
   const [deleteTarget, setDeleteTarget] = useState<CbtExamRow | null>(null);
 
@@ -253,6 +254,8 @@ export function ExamsTab({
     if (!form.class) { toast.error("Select the class"); return; }
     if (!form.session) { toast.error("Select the session"); return; }
     setStep(2);
+    setBankSubject(form.subject); // keep the filter label in sync with the list we load
+    setBankSearch("");
     await loadBank(form.subject);
   };
 
@@ -286,6 +289,13 @@ export function ExamsTab({
   };
 
   const selectedPool = useMemo(() => form.questionIds.length, [form.questionIds]);
+
+  // Client-side quick search inside the Step-2 bank list
+  const visibleBank = useMemo(() => {
+    const q = bankSearch.trim().toLowerCase();
+    if (!q) return bankQuestions;
+    return bankQuestions.filter((x) => x.text.toLowerCase().includes(q));
+  }, [bankQuestions, bankSearch]);
 
   const handleSubmit = async (publish: boolean) => {
     if (selectedPool < 1) { toast.error("Select at least one question"); return; }
@@ -713,7 +723,7 @@ export function ExamsTab({
                 </DialogDescription>
               </DialogHeader>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Select value={bankSubject} onValueChange={(v) => { setBankSubject(v); loadBank(v); }}>
                   <SelectTrigger className="w-48"><SelectValue placeholder="Filter bank" /></SelectTrigger>
                   <SelectContent>
@@ -721,6 +731,17 @@ export function ExamsTab({
                     {subjects.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
                   </SelectContent>
                 </Select>
+                <div className="relative">
+                  <Input
+                    value={bankSearch}
+                    onChange={(e) => setBankSearch(e.target.value)}
+                    placeholder="Search bank..."
+                    className="w-40"
+                  />
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  {bankLoading ? "Loading..." : `${visibleBank.length} question${visibleBank.length === 1 ? "" : "s"} listed`}
+                </span>
                 {selectedPool > 0 && (
                   <Button variant="ghost" size="sm" onClick={() => setForm((f) => ({ ...f, questionIds: [] }))}>Clear selection</Button>
                 )}
@@ -731,15 +752,21 @@ export function ExamsTab({
                   <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
                     <Loader2 className="size-4 animate-spin" /> Loading bank...
                   </div>
-                ) : bankQuestions.length === 0 ? (
+                ) : visibleBank.length === 0 ? (
                   <div className="flex flex-col items-center gap-2 py-12 text-center">
                     <FileText className="size-8 text-muted-foreground/40" />
-                    <p className="text-sm font-medium">No questions in the bank for this filter</p>
-                    <p className="text-xs text-muted-foreground">Add questions in the Question Bank tab first.</p>
+                    <p className="text-sm font-medium">
+                      {bankSearch ? "No questions match your search" : "No questions in the bank for this filter"}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {bankSearch
+                        ? "Try a different word or clear the search."
+                        : `The bank has no ${form.subject} questions yet — add or generate them in the Question Bank tab (make sure the subject matches).`}
+                    </p>
                   </div>
                 ) : (
                   <div className="divide-y">
-                    {bankQuestions.map((q) => {
+                    {visibleBank.map((q) => {
                       const checked = form.questionIds.includes(q.id);
                       return (
                         <label key={q.id} className="flex cursor-pointer items-start gap-3 p-3 hover:bg-muted/50">
@@ -748,6 +775,7 @@ export function ExamsTab({
                             <p className="text-sm font-medium leading-snug">{q.text}</p>
                             <p className="mt-0.5 text-xs text-muted-foreground">
                               {q.type === "MCQ" ? "MCQ" : "True/False"} · {q.marks} mark{q.marks > 1 ? "s" : ""}
+                              {q.subject ? ` · ${q.subject}` : ""}
                               {q.class ? ` · ${q.class}` : " · any class"}
                             </p>
                           </div>

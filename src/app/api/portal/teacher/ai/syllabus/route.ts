@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import mammoth from "mammoth";
 import { db } from "@/lib/db";
+import { pickGroqModel, pickOpenAIModel, pickGeminiModel } from "@/lib/ai-models";
 
 function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
@@ -132,8 +133,9 @@ async function streamGemini(
   controller: ReadableStreamDefaultController,
   encoder: TextEncoder
 ): Promise<boolean> {
+  const geminiModel = await pickGeminiModel(apiKey);
   const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse&key=${apiKey}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:streamGenerateContent?alt=sse&key=${apiKey}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -177,14 +179,14 @@ function streamWithFailover(prompt: string, data: SyllabusData): Response {
         const k = process.env.OPENAI_API_KEY;
         providers.push({
           name: "OpenAI",
-          fn: () => streamCompatible("https://api.openai.com/v1/chat/completions", k, "gpt-4o-mini", "You are an expert Nigerian curriculum planner. Output clean Markdown only.", prompt, controller, encoder),
+          fn: async () => streamCompatible("https://api.openai.com/v1/chat/completions", k, await pickOpenAIModel(k), "You are an expert Nigerian curriculum planner. Output clean Markdown only.", prompt, controller, encoder),
         });
       }
       if (process.env.GROQ_API_KEY) {
         const k = process.env.GROQ_API_KEY;
         providers.push({
           name: "Groq",
-          fn: () => streamCompatible("https://api.groq.com/openai/v1/chat/completions", k, "llama-3.3-70b-versatile", "You are an expert Nigerian curriculum planner. Output clean Markdown only.", prompt, controller, encoder),
+          fn: async () => streamCompatible("https://api.groq.com/openai/v1/chat/completions", k, await pickGroqModel(k), "You are an expert Nigerian curriculum planner. Output clean Markdown only.", prompt, controller, encoder),
         });
       }
       if (process.env.GEMINI_API_KEY) {
@@ -227,7 +229,7 @@ export async function POST(request: Request) {
       const file = formData.get("file") as File | null;
       if (!file) return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
 
-            // Size guard — keep uploads reasonable (15MB)
+      // Size guard — keep uploads reasonable (15MB)
       const MAX_FILE_SIZE = 15 * 1024 * 1024;
       if (file.size > MAX_FILE_SIZE) {
         return NextResponse.json({ error: "File too large. Maximum size is 15MB." }, { status: 400 });

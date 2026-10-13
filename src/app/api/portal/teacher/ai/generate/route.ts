@@ -1,5 +1,6 @@
 import { db } from "@/lib/db";
 import { NextResponse } from "next/server";
+import { pickGroqModel, pickOpenAIModel, pickGeminiModel } from "@/lib/ai-models";
 
 function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
@@ -44,6 +45,7 @@ async function streamGroq(
   apiKey: string,
   controller: ReadableStreamDefaultController
 ): Promise<boolean> {
+  const groqModel = await pickGroqModel(apiKey);
   const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -51,7 +53,7 @@ async function streamGroq(
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: "llama-3.3-70b-versatile",
+      model: groqModel,
       messages: [
         { role: "system", content: "You are an expert Nigerian curriculum lesson plan writer. You create detailed, NERDC-aligned lesson notes for Nigerian schools. Always respond in pure JSON format, no markdown fences." },
         { role: "user", content: prompt },
@@ -104,6 +106,7 @@ async function streamOpenAI(
   apiKey: string,
   controller: ReadableStreamDefaultController
 ): Promise<boolean> {
+  const openaiModel = await pickOpenAIModel(apiKey);
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -111,7 +114,7 @@ async function streamOpenAI(
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({
-      model: "gpt-3.5-turbo",
+      model: openaiModel,
       messages: [
         { role: "system", content: "You are an expert Nigerian curriculum lesson plan writer. You create detailed, NERDC-aligned lesson notes for Nigerian schools. Always respond in pure JSON format, no markdown fences." },
         { role: "user", content: prompt },
@@ -164,8 +167,9 @@ async function streamGemini(
   apiKey: string,
   controller: ReadableStreamDefaultController
 ): Promise<boolean> {
+  const geminiModel = await pickGeminiModel(apiKey);
   const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse&key=${apiKey}`,
+    `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:streamGenerateContent?alt=sse&key=${apiKey}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
