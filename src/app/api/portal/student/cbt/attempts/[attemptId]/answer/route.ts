@@ -1,10 +1,11 @@
 // src/app/api/portal/student/cbt/attempts/[attemptId]/answer/route.ts
 // Auto-save a single answer while the attempt is in progress.
+// Every save also advances the pausable exam clock (acts as an activity ping).
 // Validates the question belongs to the served paper and the index to its options.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { requireStudent, parsePaper, SUBMIT_GRACE_MS } from "@/lib/cbt";
+import { requireStudent, parsePaper, tickAttempt } from "@/lib/cbt";
 
 export async function POST(
   request: Request,
@@ -20,6 +21,7 @@ export async function POST(
 
     const attempt = await db.cbtAttempt.findFirst({
       where: { id: attemptId, tenantId: student.tenantId, studentId: student.id },
+      include: { exam: { select: { endsAt: true } } },
     });
     if (!attempt) return NextResponse.json({ success: false, message: "Attempt not found" }, { status: 404 });
 
@@ -27,8 +29,10 @@ export async function POST(
     if (attempt.status !== "IN_PROGRESS") {
       return NextResponse.json({ success: false, message: "This attempt has already been submitted" }, { status: 409 });
     }
-    if (now > new Date(attempt.deadlineAt.getTime() + SUBMIT_GRACE_MS)) {
-      // Deadline passed — close it server-side; the client will be told on next load
+
+    // Advance the pausable clock — if time is up, answers can no longer be saved
+    const tick = await tickAttempt(attempt, attempt.exam.endsAt, now);
+    if (tick.expired) {
       return NextResponse.json({ success: false, message: "Time is up — answers can no longer be saved" }, { status: 410 });
     }
 
@@ -51,7 +55,7 @@ export async function POST(
       update: { selectedIndex: idx, answeredAt: now },
     });
 
-    return NextResponse.json({ success: true, data: { saved: true } });
+    return NextResponse.json({ success: true, data: { saved: true, remainingSeconds: tick.remainingSeconds } });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Unknown error occurred";
     return NextResponse.json({ success: false, message: `Failed to save answer: ${message}` }, { status: 500 });

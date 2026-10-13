@@ -40,11 +40,13 @@ export interface CbtExamRow {
   class: string;
   session: string;
   term: string;
+  assessmentType: string;
   durationMinutes: number;
   questionCount: number;
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   attemptsAllowed: number;
+  showResultToStudent: boolean;
   startsAt: string;
   endsAt: string;
   status: "DRAFT" | "PUBLISHED" | "CLOSED";
@@ -54,6 +56,12 @@ export interface CbtExamRow {
 
 const TERM_OPTIONS = ["First Term", "Second Term", "Third Term"];
 
+interface AssessmentOption {
+  key: "CA1" | "CA2" | "CA3" | "EXAM";
+  label: string;
+  max: number;
+}
+
 interface ExamForm {
   title: string;
   description: string;
@@ -61,11 +69,13 @@ interface ExamForm {
   class: string;
   session: string;
   term: string;
+  assessmentType: string; // "" = practice (not recorded in results)
   durationMinutes: number;
   questionCount: number;
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   attemptsAllowed: number;
+  showResultToStudent: boolean; // students see their score after submission (staff toggle)
   startsAt: string; // datetime-local value
   endsAt: string;
   questionIds: string[];
@@ -84,8 +94,10 @@ function defaultForm(sessions: SessionOption[]): ExamForm {
   return {
     title: "", description: "", subject: "", class: "",
     session: activeLabel, term: TERM_OPTIONS[0],
+    assessmentType: "CA1", // default: first CA — teacher can switch (or pick "Not linked" for practice)
     durationMinutes: 45, questionCount: 0,
     shuffleQuestions: true, shuffleOptions: false, attemptsAllowed: 1,
+    showResultToStudent: false, // scores stay hidden until the school releases them
     startsAt: toLocalInputValue(start), endsAt: toLocalInputValue(end),
     questionIds: [],
   };
@@ -103,6 +115,9 @@ export function ExamsTab({
   const [exams, setExams] = useState<CbtExamRow[]>([]);
   const [loading, setLoading] = useState(true);
 
+  // assessment options from School Settings (CA Assessment settings)
+  const [assessmentOptions, setAssessmentOptions] = useState<AssessmentOption[]>([]);
+
   // filters
   const [fSession, setFSession] = useState("all");
   const [fTerm, setFTerm] = useState("all");
@@ -112,7 +127,11 @@ export function ExamsTab({
   // create/edit dialog
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  // Exams with submissions open in limited mode: only the attempts limit and
+  // result visibility stay editable — the paper/timing must never change mid-exam.
+  const [limitedEdit, setLimitedEdit] = useState(false);
   const [form, setForm] = useState<ExamForm>(() => defaultForm(sessions));
+  const [titleEdited, setTitleEdited] = useState(false); // stops auto-titling once the teacher types a custom title
   const [step, setStep] = useState<1 | 2>(1);
   const [saving, setSaving] = useState(false);
 
@@ -144,9 +163,36 @@ export function ExamsTab({
 
   useEffect(() => { loadExams(); }, [loadExams]);
 
+  // Load the school's CA Assessment settings → build the assessment-type dropdown
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch("/api/settings?type=school-settings");
+        if (!res.ok) return;
+        const s = await res.json();
+        if (!s || typeof s !== "object") return;
+        const opts: AssessmentOption[] = [
+          { key: "CA1", label: s.ca1Label || "1st CA", max: Number(s.ca1Max) || 15 },
+          { key: "CA2", label: s.ca2Label || "2nd CA", max: Number(s.ca2Max) || 15 },
+        ];
+        if (Number(s.caCount) >= 3) {
+          opts.push({ key: "CA3", label: s.ca3Label || "3rd CA", max: Number(s.ca3Max) || 10 });
+        }
+        opts.push({ key: "EXAM", label: s.examLabel || "Exam", max: Number(s.examMax) || 60 });
+        setAssessmentOptions(opts);
+      } catch {
+        // dropdown stays empty; backend still validates against settings
+      }
+    })();
+  }, []);
+
+  const labelFor = (key: string) => assessmentOptions.find((o) => o.key === key)?.label || "";
+
   const openCreate = () => {
     setForm(defaultForm(sessions));
     setEditingId(null);
+    setLimitedEdit(false);
+    setTitleEdited(false);
     setStep(1);
     setDialogOpen(true);
   };
@@ -164,16 +210,20 @@ export function ExamsTab({
         class: d.class,
         session: d.session,
         term: d.term,
+        assessmentType: d.assessmentType || "",
         durationMinutes: d.durationMinutes,
         questionCount: d.questionCount,
         shuffleQuestions: d.shuffleQuestions,
         shuffleOptions: d.shuffleOptions,
         attemptsAllowed: d.attemptsAllowed,
+        showResultToStudent: !!d.showResultToStudent,
         startsAt: toLocalInputValue(new Date(d.startsAt)),
         endsAt: toLocalInputValue(new Date(d.endsAt)),
         questionIds: d.questions.map((q: { question: { id: string } }) => q.question.id),
       });
       setEditingId(d.id);
+      setLimitedEdit((d._count?.attempts ?? 0) > 0);
+      setTitleEdited(true); // keep the saved title untouched
       setStep(1);
       setDialogOpen(true);
     } catch (error) {
@@ -204,6 +254,26 @@ export function ExamsTab({
     if (!form.session) { toast.error("Select the session"); return; }
     setStep(2);
     await loadBank(form.subject);
+  };
+
+  // Auto-title: "<Subject> — <Assessment label>" so teachers don't have to type it.
+  // Stops as soon as the teacher edits the title manually.
+  const changeSubject = (v: string) => {
+    setForm((f) => {
+      if (titleEdited) return { ...f, subject: v };
+      const label = labelFor(f.assessmentType);
+      if (!label) return { ...f, subject: v };
+      return { ...f, subject: v, title: v ? `${v} — ${label}` : label };
+    });
+  };
+
+  const changeAssessment = (v: string) => {
+    setForm((f) => {
+      if (titleEdited) return { ...f, assessmentType: v };
+      const label = labelFor(v);
+      if (!label) return { ...f, assessmentType: v };
+      return { ...f, assessmentType: v, title: f.subject ? `${f.subject} — ${label}` : label };
+    });
   };
 
   const toggleQuestion = (id: string) => {
@@ -237,6 +307,32 @@ export function ExamsTab({
       loadExams();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to save exam");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Limited save: exams with submissions can still retune attempts + result visibility.
+  // Sends ONLY the settings fields so the backend settings-only branch accepts it.
+  const saveSettingsOnly = async () => {
+    if (!editingId) return;
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/cbt/exams/${editingId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          attemptsAllowed: form.attemptsAllowed,
+          showResultToStudent: form.showResultToStudent,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.message || "Failed to save");
+      toast.success("Exam settings updated");
+      setDialogOpen(false);
+      loadExams();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to save");
     } finally {
       setSaving(false);
     }
@@ -289,8 +385,6 @@ export function ExamsTab({
       toast.error(error instanceof Error ? error.message : "Failed to delete");
     }
   };
-
-  const canEdit = (exam: CbtExamRow) => (exam._count?.attempts ?? 0) === 0;
 
   return (
     <div className="space-y-4">
@@ -367,7 +461,19 @@ export function ExamsTab({
                     return (
                       <TableRow key={exam.id}>
                         <TableCell>
-                          <p className="max-w-56 truncate text-sm font-medium">{exam.title}</p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="max-w-56 truncate text-sm font-medium">{exam.title}</p>
+                            {exam.assessmentType && (
+                              <Badge variant="outline" className="shrink-0 border-indigo-200 bg-indigo-50 px-1.5 text-[10px] text-indigo-700" title="Linked to results — push scores from the Submissions tab">
+                                {labelFor(exam.assessmentType) || exam.assessmentType}
+                              </Badge>
+                            )}
+                            {!exam.showResultToStudent && (
+                              <Badge variant="outline" className="shrink-0 px-1.5 text-[10px] text-muted-foreground" title="Students cannot see their scores — push them to results or enable 'Show score to student' in the exam settings">
+                                <EyeOff className="mr-0.5 size-2.5" /> scores hidden
+                              </Badge>
+                            )}
+                          </div>
                           <p className="text-xs text-muted-foreground">
                             {exam.subject} · {exam.class} · {exam.durationMinutes}min
                             {exam.shuffleQuestions && " · shuffled"}
@@ -411,8 +517,9 @@ export function ExamsTab({
                               </Button>
                             )}
                             <Button
-                              variant="ghost" size="icon" className="size-8" title={canEdit(exam) ? "Edit" : "Has submissions — locked"}
-                              disabled={!canEdit(exam)} onClick={() => openEdit(exam)}
+                              variant="ghost" size="icon" className="size-8"
+                              title={(exam._count?.attempts ?? 0) > 0 ? "Edit attempts & result visibility" : "Edit"}
+                              onClick={() => openEdit(exam)}
                             >
                               <Pencil className="size-3.5" />
                             </Button>
@@ -437,8 +544,12 @@ export function ExamsTab({
           {step === 1 ? (
             <>
               <DialogHeader>
-                <DialogTitle>{editingId ? "Edit Exam" : "Create Exam"} — Details</DialogTitle>
-                <DialogDescription>Step 1 of 2 — exam details, timing &amp; rules.</DialogDescription>
+                <DialogTitle>{editingId ? (limitedEdit ? "Edit Exam Settings" : "Edit Exam") : "Create Exam"}{limitedEdit ? "" : " — Details"}</DialogTitle>
+                <DialogDescription>
+                  {limitedEdit
+                    ? "This exam already has submissions — only the attempts limit and result visibility can change. The paper, timing and questions stay locked."
+                    : "Step 1 of 2 — exam details, timing & rules."}
+                </DialogDescription>
               </DialogHeader>
 
               <div className="space-y-4">
@@ -446,8 +557,9 @@ export function ExamsTab({
                   <Label>Exam title *</Label>
                   <Input
                     value={form.title}
-                    onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
-                    placeholder="Mathematics — Mid-Term Test"
+                    disabled={limitedEdit}
+                    onChange={(e) => { setTitleEdited(true); setForm((f) => ({ ...f, title: e.target.value })); }}
+                    placeholder="Auto-generated from subject & assessment — or type your own"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -455,6 +567,7 @@ export function ExamsTab({
                   <Textarea
                     rows={2}
                     value={form.description}
+                    disabled={limitedEdit}
                     onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
                     placeholder="Covers weeks 1–6: algebra, geometry basics..."
                   />
@@ -463,31 +576,49 @@ export function ExamsTab({
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <Label>Subject *</Label>
-                    <Select value={form.subject || undefined} onValueChange={(v) => setForm((f) => ({ ...f, subject: v }))}>
+                    <Select value={form.subject || undefined} onValueChange={changeSubject} disabled={limitedEdit}>
                       <SelectTrigger><SelectValue placeholder="Select subject" /></SelectTrigger>
                       <SelectContent>{subjects.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}</SelectContent>
                     </Select>
                   </div>
                   <div className="space-y-1.5">
                     <Label>Class *</Label>
-                    <Select value={form.class || undefined} onValueChange={(v) => setForm((f) => ({ ...f, class: v }))}>
+                    <Select value={form.class || undefined} onValueChange={(v) => setForm((f) => ({ ...f, class: v }))} disabled={limitedEdit}>
                       <SelectTrigger><SelectValue placeholder="Select class" /></SelectTrigger>
                       <SelectContent>{classes.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
                     </Select>
                   </div>
                 </div>
 
+                <div className="space-y-1.5">
+                  <Label>Assessment type *</Label>
+                  <Select value={form.assessmentType || "NONE"} onValueChange={(v) => changeAssessment(v === "NONE" ? "" : v)} disabled={limitedEdit}>
+                    <SelectTrigger><SelectValue placeholder="Select where this score goes" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="NONE">Not linked (practice test — not recorded in results)</SelectItem>
+                      {assessmentOptions.map((o) => (
+                        <SelectItem key={o.key} value={o.key}>{o.label} — out of {o.max}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[11px] text-muted-foreground">
+                    {form.assessmentType && assessmentOptions.some((o) => o.key === form.assessmentType)
+                      ? `Linked to ${labelFor(form.assessmentType)}: each student's best score is converted to the ${labelFor(form.assessmentType)} scale when you press "Push scores to Results" in the Submissions tab.`
+                      : "Pick the assessment (from Settings → CA Assessment) so scores can be pushed into the results sheet from the Submissions tab."}
+                  </p>
+                </div>
+
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <Label>Session *</Label>
-                    <Select value={form.session || undefined} onValueChange={(v) => setForm((f) => ({ ...f, session: v }))}>
+                    <Select value={form.session || undefined} onValueChange={(v) => setForm((f) => ({ ...f, session: v }))} disabled={limitedEdit}>
                       <SelectTrigger><SelectValue placeholder="Select session" /></SelectTrigger>
                       <SelectContent>{sessions.map((s) => <SelectItem key={s.id} value={s.label}>{s.label}</SelectItem>)}</SelectContent>
                     </Select>
                   </div>
                   <div className="space-y-1.5">
                     <Label>Term *</Label>
-                    <Select value={form.term} onValueChange={(v) => setForm((f) => ({ ...f, term: v }))}>
+                    <Select value={form.term} onValueChange={(v) => setForm((f) => ({ ...f, term: v }))} disabled={limitedEdit}>
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>{TERM_OPTIONS.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
                     </Select>
@@ -498,17 +629,17 @@ export function ExamsTab({
                   <div className="space-y-1.5">
                     <Label>Duration (min) *</Label>
                     <Input
-                      type="number" min={1} max={300} value={form.durationMinutes}
+                      type="number" min={1} max={300} value={form.durationMinutes} disabled={limitedEdit}
                       onChange={(e) => setForm((f) => ({ ...f, durationMinutes: Math.max(1, Number(e.target.value) || 1) }))}
                     />
                   </div>
                   <div className="space-y-1.5">
                     <Label>Starts *</Label>
-                    <Input type="datetime-local" value={form.startsAt} onChange={(e) => setForm((f) => ({ ...f, startsAt: e.target.value }))} />
+                    <Input type="datetime-local" value={form.startsAt} disabled={limitedEdit} onChange={(e) => setForm((f) => ({ ...f, startsAt: e.target.value }))} />
                   </div>
                   <div className="space-y-1.5">
                     <Label>Ends *</Label>
-                    <Input type="datetime-local" value={form.endsAt} onChange={(e) => setForm((f) => ({ ...f, endsAt: e.target.value }))} />
+                    <Input type="datetime-local" value={form.endsAt} disabled={limitedEdit} onChange={(e) => setForm((f) => ({ ...f, endsAt: e.target.value }))} />
                   </div>
                 </div>
 
@@ -516,7 +647,7 @@ export function ExamsTab({
                   <div className="space-y-1.5">
                     <Label>Questions per student</Label>
                     <Input
-                      type="number" min={0} value={form.questionCount}
+                      type="number" min={0} value={form.questionCount} disabled={limitedEdit}
                       onChange={(e) => setForm((f) => ({ ...f, questionCount: Math.max(0, Number(e.target.value) || 0) }))}
                     />
                     <p className="text-[11px] text-muted-foreground">0 = all selected</p>
@@ -527,23 +658,47 @@ export function ExamsTab({
                       type="number" min={1} max={10} value={form.attemptsAllowed}
                       onChange={(e) => setForm((f) => ({ ...f, attemptsAllowed: Math.max(1, Math.min(10, Number(e.target.value) || 1)) }))}
                     />
+                    <p className="text-[11px] text-muted-foreground">Editable anytime — even after submissions</p>
                   </div>
                   <div className="space-y-3 pt-1">
                     <div className="flex items-center justify-between gap-2">
                       <Label className="text-xs">Shuffle questions</Label>
-                      <Switch checked={form.shuffleQuestions} onCheckedChange={(v) => setForm((f) => ({ ...f, shuffleQuestions: v }))} />
+                      <Switch checked={form.shuffleQuestions} disabled={limitedEdit} onCheckedChange={(v) => setForm((f) => ({ ...f, shuffleQuestions: v }))} />
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <Label className="text-xs">Shuffle options</Label>
-                      <Switch checked={form.shuffleOptions} onCheckedChange={(v) => setForm((f) => ({ ...f, shuffleOptions: v }))} />
+                      <Switch checked={form.shuffleOptions} disabled={limitedEdit} onCheckedChange={(v) => setForm((f) => ({ ...f, shuffleOptions: v }))} />
                     </div>
                   </div>
+                </div>
+
+                {/* Result visibility — always editable, even for exams with submissions */}
+                <div className={`flex items-start justify-between gap-3 rounded-lg border p-3.5 ${form.showResultToStudent ? "border-emerald-200 bg-emerald-50/50" : "bg-muted/30"}`}>
+                  <div className="min-w-0">
+                    <Label className="text-sm font-medium">Show score to student after submission</Label>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {form.showResultToStudent
+                        ? "Students see their score & percentage immediately after submitting."
+                        : "Recommended: students see only a confirmation — their score stays private until you push it to the results sheet."}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={form.showResultToStudent}
+                    onCheckedChange={(v) => setForm((f) => ({ ...f, showResultToStudent: v }))}
+                    className="mt-1 shrink-0"
+                  />
                 </div>
               </div>
 
               <DialogFooter>
                 <Button variant="outline" onClick={() => setDialogOpen(false)} disabled={saving}>Cancel</Button>
-                <Button onClick={goStep2}>Next: Pick questions <ChevronRight className="size-4" /></Button>
+                {limitedEdit ? (
+                  <Button onClick={saveSettingsOnly} disabled={saving}>
+                    {saving && <Loader2 className="size-4 animate-spin" />} Save changes
+                  </Button>
+                ) : (
+                  <Button onClick={goStep2}>Next: Pick questions <ChevronRight className="size-4" /></Button>
+                )}
               </DialogFooter>
             </>
           ) : (

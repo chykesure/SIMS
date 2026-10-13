@@ -1,5 +1,11 @@
 // src/components/student/cbt-runner.tsx
-// The test-taking experience: server-enforced timer, question palette, auto-save, submit.
+// The test-taking experience: pausable server-tracked timer, question palette,
+// auto-save, heartbeat, submit.
+// TIMER MODEL: the server keeps remainingSeconds on the attempt and only deducts
+// time between confirmed pings (answer saves + a 20s heartbeat). If the student
+// logs out, closes the tab or loses the network, no pings arrive and the clock
+// pauses automatically — on re-login they continue exactly where they stopped.
+// While disconnected the local countdown pauses too (Reconnecting badge).
 
 "use client";
 
@@ -7,6 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   ArrowLeft, ArrowRight, AlarmClock, Check, CloudUpload, Loader2, Trophy, TimerOff, ListChecks,
+  ShieldCheck, WifiOff,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -26,6 +33,7 @@ interface PaperItem {
   type: string;
   options: string[];
   marks: number;
+  image?: string;
 }
 
 interface RunnerExamMeta {
@@ -38,7 +46,6 @@ interface RunnerExamMeta {
 interface StartData {
   attemptId: string;
   attemptNo?: number;
-  deadlineAt?: string;
   remainingSeconds?: number;
   paper?: PaperItem[];
   exam?: RunnerExamMeta;
@@ -54,6 +61,8 @@ interface ResultData {
 }
 
 type Phase = "starting" | "taking" | "submitting" | "result";
+
+const HEARTBEAT_MS = 20_000; // the clock only runs between confirmed pings
 
 function fmtTime(totalSeconds: number): string {
   const m = Math.floor(totalSeconds / 60);
@@ -80,13 +89,32 @@ export function CbtRunner({
   const [current, setCurrent] = useState(0);
 
   const [remaining, setRemaining] = useState<number>(0);
+  const [offline, setOffline] = useState(false); // connection lost — clock paused
   const [savingMap, setSavingMap] = useState<Record<string, "saving" | "saved">>({});
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [result, setResult] = useState<ResultData | null>(null);
+  const [resultHidden, setResultHidden] = useState(false);
   const [autoSubmitted, setAutoSubmitted] = useState(false);
 
-  const deadlineRef = useRef<number>(0);
+  const remainingRef = useRef<number>(0);
+  const offlineRef = useRef(false);
   const submittedRef = useRef(false);
+
+  const adoptRemaining = useCallback((secs: number) => {
+    const v = Math.max(0, Math.floor(secs));
+    remainingRef.current = v;
+    setRemaining(v);
+  }, []);
+
+  const markOnline = useCallback(() => {
+    offlineRef.current = false;
+    setOffline(false);
+  }, []);
+
+  const markOffline = useCallback(() => {
+    offlineRef.current = true;
+    setOffline(true);
+  }, []);
 
   // ---------- lifecycle ----------
 
@@ -100,14 +128,14 @@ export function CbtRunner({
         if (!res.ok || !json.success) throw new Error(json.message || "Failed to resume");
         const d = json.data;
         if (d.state === "submitted") {
-          setResult(d.result);
+          setResult(d.result ?? null);
+          setResultHidden(!d.result);
           setAutoSubmitted(!!d.autoSubmitted);
           setPhase("result");
         } else {
           hydrate({
             attemptId: d.attemptId,
             remainingSeconds: d.remainingSeconds,
-            deadlineAt: d.deadlineAt,
             paper: d.paper,
             exam: d.exam,
           });
@@ -145,12 +173,12 @@ export function CbtRunner({
     setAttemptId(d.attemptId);
     setExam(d.exam || null);
     setPaper(d.paper || []);
-    deadlineRef.current = d.deadlineAt ? new Date(d.deadlineAt).getTime() : Date.now() + (d.remainingSeconds || 0) * 1000;
-    setRemaining(Math.max(0, Math.floor((deadlineRef.current - Date.now()) / 1000)));
+    adoptRemaining(d.remainingSeconds || 0);
+    markOnline();
     setPhase("taking");
   };
 
-  // ---------- timer (server deadline is the source of truth) ----------
+  // ---------- submit ----------
 
   const doSubmit = useCallback(async (auto: boolean) => {
     if (!attemptId || submittedRef.current) return;
@@ -160,26 +188,59 @@ export function CbtRunner({
       const res = await fetch(`/api/portal/student/cbt/attempts/${attemptId}/submit`, { method: "POST" });
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.message || "Failed to submit");
-      setResult(json.data.result);
+      setResult(json.data.result ?? null);
+      setResultHidden(!json.data.result);
       setAutoSubmitted(auto);
       setPhase("result");
       if (auto) toast.warning("Time is up — your test was submitted automatically.");
     } catch (error) {
       submittedRef.current = false;
       setPhase("taking");
+      markOffline();
       toast.error(error instanceof Error ? error.message : "Failed to submit");
     }
-  }, [attemptId]);
+  }, [attemptId, markOffline]);
+
+  // ---------- pausable timer (server heartbeat is the source of truth) ----------
+
+  const ping = useCallback(async () => {
+    if (!attemptId || submittedRef.current || phase !== "taking") return;
+    try {
+      const res = await fetch(`/api/portal/student/cbt/attempts/${attemptId}/heartbeat`, { method: "POST" });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.message || "Heartbeat failed");
+      const d = json.data;
+      markOnline();
+      if (d.expired) {
+        doSubmit(true);
+        return;
+      }
+      if (typeof d.remainingSeconds === "number") {
+        adoptRemaining(d.remainingSeconds);
+        if (d.remainingSeconds <= 0) doSubmit(true);
+      }
+    } catch {
+      // Network problem — pause the local countdown; the server clock is paused
+      // too (it only deducts between confirmed pings), so no time is lost.
+      markOffline();
+    }
+  }, [attemptId, phase, doSubmit, markOnline, markOffline, adoptRemaining]);
 
   useEffect(() => {
     if (phase !== "taking") return;
+    const t = setInterval(ping, HEARTBEAT_MS);
+    return () => clearInterval(t);
+  }, [phase, ping]);
+
+  // local 1s countdown — paused while disconnected
+  useEffect(() => {
+    if (phase !== "taking") return;
     const t = setInterval(() => {
-      const secs = Math.max(0, Math.floor((deadlineRef.current - Date.now()) / 1000));
-      setRemaining(secs);
-      if (secs <= 0) {
-        clearInterval(t);
-        doSubmit(true);
-      }
+      if (offlineRef.current) return; // clock paused until the connection returns
+      const next = Math.max(0, remainingRef.current - 1);
+      remainingRef.current = next;
+      setRemaining(next);
+      if (next <= 0) doSubmit(true);
     }, 1000);
     return () => clearInterval(t);
   }, [phase, doSubmit]);
@@ -211,12 +272,16 @@ export function CbtRunner({
         });
         const json = await res.json();
         if (!res.ok || !json.success) throw new Error(json.message || "Save failed");
+        markOnline();
+        // answer saves double as clock pings — re-sync the countdown
+        if (typeof json.data?.remainingSeconds === "number") adoptRemaining(json.data.remainingSeconds);
         setSavingMap((m) => ({ ...m, [questionId]: "saved" }));
       } catch {
         setSavingMap((m) => {
           const { [questionId]: _drop, ...rest } = m;
           return rest;
         });
+        markOffline();
         toast.error("Could not save that answer — check your connection and try again.");
       }
     })();
@@ -243,12 +308,16 @@ export function CbtRunner({
     );
   }
 
-  if (phase === "result" && result) {
-    const passed = result.percentage >= 50;
+  if (phase === "result") {
+    const passed = !!result && result.percentage >= 50;
     return (
       <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4">
-        <div className={`flex size-16 items-center justify-center rounded-full ${passed ? "bg-emerald-100" : "bg-amber-100"}`}>
-          <Trophy className={`size-8 ${passed ? "text-emerald-600" : "text-amber-600"}`} />
+        <div className={`flex size-16 items-center justify-center rounded-full ${result ? (passed ? "bg-emerald-100" : "bg-amber-100") : "bg-indigo-100"}`}>
+          {result ? (
+            <Trophy className={`size-8 ${passed ? "text-emerald-600" : "text-amber-600"}`} />
+          ) : (
+            <ShieldCheck className="size-8 text-indigo-600" />
+          )}
         </div>
         <div className="text-center">
           <h2 className="text-xl font-bold">Test submitted!</h2>
@@ -256,8 +325,20 @@ export function CbtRunner({
         </div>
         <Card className="w-full max-w-sm border shadow-sm">
           <CardContent className="space-y-2 p-6 text-center">
-            <p className="text-4xl font-bold">{result.percentage}%</p>
-            <p className="text-sm text-muted-foreground">{result.score} out of {result.totalMarks} marks</p>
+            {result ? (
+              <>
+                <p className="text-4xl font-bold">{result.percentage}%</p>
+                <p className="text-sm text-muted-foreground">{result.score} out of {result.totalMarks} marks</p>
+              </>
+            ) : (
+              <>
+                <p className="text-base font-semibold">Score hidden by your school</p>
+                <p className="text-sm text-muted-foreground">
+                  Your answers have been recorded and graded. Your score will be available on your
+                  result sheet once the school releases it.
+                </p>
+              </>
+            )}
             {autoSubmitted && (
               <Badge variant="outline" className="bg-amber-50 text-amber-700">Auto-submitted — time expired</Badge>
             )}
@@ -292,6 +373,11 @@ export function CbtRunner({
             <p className="text-xs text-muted-foreground">{exam?.subject} · {paper.length} questions</p>
           </div>
           <div className="flex items-center gap-3">
+            {offline && (
+              <Badge variant="outline" className="gap-1 border-amber-200 bg-amber-50 text-amber-700">
+                <WifiOff className="size-3" /> Reconnecting — timer paused
+              </Badge>
+            )}
             <div className={`flex items-center gap-2 rounded-lg px-3 py-1.5 font-mono text-lg font-bold ${lowTime ? "bg-red-50 text-red-600" : "bg-muted"}`}>
               <AlarmClock className={`size-4 ${lowTime ? "animate-pulse" : ""}`} />
               {fmtTime(remaining)}
@@ -329,6 +415,13 @@ export function CbtRunner({
               </div>
 
               <p className="text-base font-medium leading-relaxed">{item.text}</p>
+
+              {item.image && (
+                <div className="flex justify-center rounded-lg border bg-white p-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={item.image} alt="Question diagram" className="max-h-64 max-w-full rounded object-contain" />
+                </div>
+              )}
 
               <RadioGroup
                 value={answers[item.id] !== undefined ? String(answers[item.id]) : undefined}

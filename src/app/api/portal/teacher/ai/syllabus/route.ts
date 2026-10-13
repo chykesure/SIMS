@@ -73,7 +73,7 @@ function buildSyllabusPrompt(data: SyllabusData): string {
 - Ensure smooth progression from one week to the next
 - For English Language weeks, treat Grammar, Vocabulary, Comprehension, Speech Work, Writing, Literature as separate steps
 
-5. FORMAT: Output clean Markdown. Use ## for Week headers and ### for sub-sections. Use **bold** for field labels. Each week must be clearly separated.
+5. FORMAT: Output clean Markdown. Start EVERY week with a heading exactly like "### Week 1" (i.e. "### Week X"). Use **bold** for field labels. Each week must be clearly separated.
 
 Output ALL 10 weeks. Do not truncate or skip any week.`;
 }
@@ -227,16 +227,33 @@ export async function POST(request: Request) {
       const file = formData.get("file") as File | null;
       if (!file) return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
 
+            // Size guard — keep uploads reasonable (15MB)
+      const MAX_FILE_SIZE = 15 * 1024 * 1024;
+      if (file.size > MAX_FILE_SIZE) {
+        return NextResponse.json({ error: "File too large. Maximum size is 15MB." }, { status: 400 });
+      }
+
       const buffer = Buffer.from(await file.arrayBuffer());
       let text = "";
 
       if (file.name.endsWith(".docx")) {
         const result = await mammoth.extractRawText({ buffer });
         text = result.value;
+      } else if (file.name.endsWith(".pdf")) {
+        // Extract text with unpdf (bundled pdf.js, serverless-safe)
+        const { extractText, getDocumentProxy } = await import("unpdf");
+        const pdf = await getDocumentProxy(new Uint8Array(buffer));
+        const result = await extractText(pdf, { mergePages: true });
+        text = result.text || "";
+        if (!text.trim()) {
+          return NextResponse.json({
+            error: "No readable text found in this PDF. It may be a scanned/image-only file — please paste the text manually or upload a .docx version.",
+          }, { status: 400 });
+        }
       } else if (file.name.endsWith(".txt") || file.name.endsWith(".md")) {
         text = buffer.toString("utf-8");
       } else {
-        return NextResponse.json({ error: "Only .docx, .txt, and .md files are supported" }, { status: 400 });
+        return NextResponse.json({ error: "Only .docx, .pdf, .txt, and .md files are supported" }, { status: 400 });
       }
 
       return NextResponse.json({ success: true, text: text.trim(), fileName: file.name });
@@ -257,11 +274,13 @@ export async function POST(request: Request) {
     const data: SyllabusData = { syllabusText, subject, className: className || "", term: term || "", session: session || "", duration: duration || "" };
 
     // Check daily limit
-    const DAILY_LIMIT = parseInt(process.env.TEACHER_DAILY_AI_LIMIT || "20", 10);
+    const DAILY_LIMIT = parseInt(process.env.TEACHER_DAILY_AI_LIMIT || process.env.AI_DAILY_LIMIT || "20", 10);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
+    // Count by the real Teacher id (TeacherActivity rows are written with it)
+    const me = await db.user.findFirst({ where: { id: userId, tenantId }, select: { teacherId: true } });
     const todayCount = await db.teacherActivity.count({
-      where: { tenantId, teacherId: userId, action: "generate", createdAt: { gte: today } },
+      where: { tenantId, teacherId: me?.teacherId || userId, action: "generate", createdAt: { gte: today } },
     });
     if (todayCount >= DAILY_LIMIT) {
       return NextResponse.json({ error: `Daily limit reached (${DAILY_LIMIT}/${DAILY_LIMIT}). Try tomorrow.`, dailyLimit: DAILY_LIMIT, dailyUsed: todayCount }, { status: 429 });

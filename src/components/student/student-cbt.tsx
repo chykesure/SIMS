@@ -35,9 +35,11 @@ interface ExamCard {
   attemptsLeft: number;
   hasInProgress: boolean;
   inProgressAttemptId: string | null;
+  remainingSeconds: number | null;
   window: "upcoming" | "open" | "closed";
   startsAt: string;
   endsAt: string;
+  submitted: boolean;
   bestPercentage: number | null;
   lastScore: { score: number; totalMarks: number } | null;
 }
@@ -46,6 +48,12 @@ function fmtDateTime(value: string): string {
   return new Date(value).toLocaleString("en-NG", {
     weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
   });
+}
+
+function fmtTime(totalSeconds: number): string {
+  const m = Math.floor(totalSeconds / 60);
+  const s = totalSeconds % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 function windowMeta(w: ExamCard["window"]): { label: string; className: string } {
@@ -91,7 +99,7 @@ export function StudentCbt() {
   const open = exams.filter((e) => e.window === "open");
   const upcoming = exams.filter((e) => e.window === "upcoming");
   const closed = exams.filter((e) => e.window === "closed");
-  const done = closed.filter((e) => e.lastScore || e.bestPercentage !== null);
+  const done = closed.filter((e) => e.submitted); // shown even when the school hides scores
 
   const startOrResume = (exam: ExamCard) => {
     if (exam.hasInProgress && exam.inProgressAttemptId) {
@@ -157,6 +165,7 @@ export function StudentCbt() {
                           <p>
                             Attempts: {exam.attemptsUsed}/{exam.attemptsAllowed}
                             {exam.attemptsLeft > 0 && ` · ${exam.attemptsLeft} left`}
+                            {exam.hasInProgress && exam.remainingSeconds != null && ` · ${fmtTime(exam.remainingSeconds)} left — timer paused`}
                           </p>
                         </div>
                         <Button

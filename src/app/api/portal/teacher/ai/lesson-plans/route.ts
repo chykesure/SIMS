@@ -48,6 +48,8 @@ export async function POST(request: Request) {
 
     const user = await db.user.findFirst({ where: { id: userId, tenantId } });
     const teacherName = user?.username || "";
+    // Points/usage tracking uses the real Teacher id (same as the generate route)
+    const activityTeacherId = user?.teacherId || userId;
 
     const body = await request.json();
     const { id, subject, className, term, session, weeks, status } = body;

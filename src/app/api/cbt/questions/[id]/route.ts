@@ -22,7 +22,7 @@ export async function PUT(
     if (!existing) return jsonError("Question not found", 404);
 
     const body = await request.json();
-    const { subject, class: klass, type, text, options, correctIndex, marks, explanation } = body;
+    const { subject, class: klass, type, text, options, correctIndex, marks, explanation, image } = body;
 
     if (!subject?.trim()) return jsonError("Subject is required");
     if (!text?.trim()) return jsonError("Question text is required");
@@ -45,6 +45,7 @@ export async function PUT(
         correctIndex: idx,
         marks: Math.max(1, Math.min(100, Number(marks) || 1)),
         explanation: (explanation || "").trim(),
+        image: typeof image === "string" ? image.trim() : "",
       },
     });
 

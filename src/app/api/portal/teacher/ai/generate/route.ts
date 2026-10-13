@@ -9,7 +9,7 @@ function getUserId(request: Request): string {
   return request.headers.get("x-user-id") || "";
 }
 
-const DAILY_LIMIT = parseInt(process.env.AI_DAILY_LIMIT || "20", 10);
+const DAILY_LIMIT = parseInt(process.env.TEACHER_DAILY_AI_LIMIT || process.env.AI_DAILY_LIMIT || "20", 10);
 
 async function getTodayUsage(tenantId: string, teacherId: string): Promise<number> {
   const start = new Date();
@@ -417,7 +417,7 @@ export async function POST(request: Request) {
               encoder.encode(
                 JSON.stringify({
                   type: "status",
-                  message: "All AI providers unavailable. Using template...",
+                  message: "No AI provider configured. Add GROQ_API_KEY (free key at console.groq.com), OPENAI_API_KEY, or GEMINI_API_KEY to your .env file and restart the server. Using a basic template for now.",
                 }) + "\n"
               )
             );
@@ -535,7 +535,7 @@ Align with NERDC curriculum standards. Be detailed and comprehensive.`;
             encoder.encode(
               JSON.stringify({
                 type: "status",
-                message: "All providers unavailable.",
+                message: "No AI provider configured. Add GROQ_API_KEY (free key at console.groq.com), OPENAI_API_KEY, or GEMINI_API_KEY to your .env file and restart the server.",
               }) + "\n"
             )
           );
@@ -556,7 +556,7 @@ Align with NERDC curriculum standards. Be detailed and comprehensive.`;
               details: `Generated lesson note on: ${topic}`,
             },
           });
-        } catch {}
+        } catch { }
       },
     });
 

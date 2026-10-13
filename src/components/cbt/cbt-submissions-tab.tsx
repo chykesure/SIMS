@@ -5,10 +5,11 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { BarChart3, Loader2, Clock, CheckCircle2, Users, Trophy, TrendingUp, Target } from "lucide-react";
+import { BarChart3, Loader2, Clock, CheckCircle2, Users, Trophy, TrendingUp, Target, UploadCloud, Download } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -33,7 +34,7 @@ interface AttemptRow {
 interface SubmissionsData {
   exam: {
     id: string; title: string; subject: string; class: string; session: string; term: string;
-    status: string; durationMinutes: number; attemptsAllowed: number;
+    status: string; durationMinutes: number; attemptsAllowed: number; assessmentType?: string;
     questionCount: number; questionPool: number; startsAt: string; endsAt: string;
   };
   stats: {
@@ -54,6 +55,8 @@ export function SubmissionsTab({ examId, onExamChange }: { examId: string | null
   const [exams, setExams] = useState<{ id: string; title: string; class: string; subject: string }[]>([]);
   const [data, setData] = useState<SubmissionsData | null>(null);
   const [loading, setLoading] = useState(false);
+  const [pushing, setPushing] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -88,6 +91,50 @@ export function SubmissionsTab({ examId, onExamChange }: { examId: string | null
     else setData(null);
   }, [examId, loadSubmissions]);
 
+  const pushScores = async () => {
+    if (!examId) return;
+    setPushing(true);
+    try {
+      const res = await fetch(`/api/cbt/exams/${examId}/push-scores`, { method: "POST" });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.message || "Failed to push scores");
+      toast.success(json.message || "Scores pushed to results");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to push scores");
+    } finally {
+      setPushing(false);
+    }
+  };
+
+  // Download the participants + scores list as CSV (opens directly in Excel)
+  const exportCsv = async () => {
+    if (!examId) return;
+    setExporting(true);
+    try {
+      const res = await fetch(`/api/cbt/exams/${examId}/export`);
+      if (!res.ok) {
+        const j = await res.json().catch(() => null);
+        throw new Error(j?.message || "Failed to export results");
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get("Content-Disposition") || "";
+      const filename = disposition.match(/filename="(.+)"/)?.[1] || "cbt-results.csv";
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success("Results exported — check your downloads");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to export results");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Exam picker */}
@@ -117,6 +164,42 @@ export function SubmissionsTab({ examId, onExamChange }: { examId: string | null
         <Card className="border shadow-sm"><CardContent className="py-16" /></Card>
       ) : (
         <>
+          {/* Exam summary line + push scores */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline" className="bg-muted/40">
+              {data.exam.subject} · {data.exam.class} · {data.exam.session} · {data.exam.term}
+            </Badge>
+            {data.exam.assessmentType ? (
+              <Badge variant="outline" className="border-indigo-200 bg-indigo-50 text-indigo-700">
+                linked to results — push manually
+              </Badge>
+            ) : (
+              <Badge variant="outline" className="text-muted-foreground">not linked to results</Badge>
+            )}
+            <div className="ml-auto flex gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={exporting || data.stats.attemptCount === 0}
+                onClick={exportCsv}
+                title="Download the list of students who took this exam with their scores & percentages (opens in Excel)"
+              >
+                {exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
+                Export
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={pushing || data.stats.submittedCount === 0}
+                onClick={pushScores}
+                title="Write each student's best score into the results sheet (ExamScore)"
+              >
+                {pushing ? <Loader2 className="size-4 animate-spin" /> : <UploadCloud className="size-4" />}
+                Push scores to Results
+              </Button>
+            </div>
+          </div>
+
           {/* Stats */}
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             {[

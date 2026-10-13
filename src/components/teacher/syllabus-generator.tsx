@@ -51,10 +51,11 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed }: { dailyLimit: numbe
 
   // Parse weeks from generated markdown
   const parseWeeks = (text: string): WeekData[] => {
-    const parts = text.split(/(?=### Week \d+)/i)
+    // Accept "### Week N" (and tolerate "## Week N" / "#### Week N")
+    const parts = text.split(/(?=#{2,4}\s*Week\s*\d+)/i)
     const result: WeekData[] = []
     for (const part of parts) {
-      const match = part.match(/###\s*Week\s*(\d+)/i)
+      const match = part.match(/^#{2,4}\s*Week\s*(\d+)/i)
       if (match) {
         const weekNum = parseInt(match[1])
         if (weekNum >= 1 && weekNum <= 10) {
@@ -243,7 +244,7 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed }: { dailyLimit: numbe
               className="border-2 border-dashed rounded-xl p-6 text-center cursor-pointer hover:border-primary/50 hover:bg-muted/30 transition-colors"
               onClick={() => fileInputRef.current?.click()}
             >
-              <input ref={fileInputRef} type="file" accept=".docx,.txt,.md" className="hidden" onChange={handleFileUpload} />
+              <input ref={fileInputRef} type="file" accept=".docx,.pdf,.txt,.md" className="hidden" onChange={handleFileUpload} />
               {uploading ? (
                 <div className="flex flex-col items-center gap-2">
                   <Loader2 className="size-8 animate-spin text-muted-foreground" />
@@ -259,7 +260,7 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed }: { dailyLimit: numbe
                 <div className="flex flex-col items-center gap-2">
                   <Upload className="size-8 text-muted-foreground/40" />
                   <p className="text-sm font-medium">Click to upload your syllabus</p>
-                  <p className="text-xs text-muted-foreground">.docx, .txt, or .md files</p>
+                  <p className="text-xs text-muted-foreground">.docx, .pdf, .txt, or .md files</p>
                 </div>
               )}
             </div>

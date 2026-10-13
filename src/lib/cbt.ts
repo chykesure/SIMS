@@ -3,10 +3,22 @@
 // SECURITY MODEL:
 //   - `paper` (served to students) NEVER contains correct answers.
 //   - `answerKey` (server-only) holds correctIndex + marks per question.
-//   - Timer is server-enforced via attempt.deadlineAt; client timer is cosmetic.
+//   - Timer is a server-tracked pausable countdown (remainingSeconds) that only
+//     runs between confirmed pings — logout / network loss pauses it; the client
+//     timer is cosmetic.
 
 import { db } from "@/lib/db";
-import type { CbtAnswer, CbtExam, Prisma } from "@prisma/client";
+import type { CbtAnswer, CbtAttempt, CbtExam, Prisma } from "@prisma/client";
+
+// ============================================================
+// RESULTS SYNC — pipe graded CBT scores into ExamScore so they
+// appear on the broadsheet / report card. The target column +
+// max mark come from School Settings (CA Assessment settings):
+// CA1 -> firstCa, CA2 -> secondCa, CA3 -> thirdCa, EXAM -> exam.
+// IMPORTANT: this only happens through the MANUAL trigger
+// ("Push scores to Results" in the Submissions tab) — submission
+// itself never writes into the results sheet.
+// ============================================================
 
 export function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
@@ -38,6 +50,7 @@ export interface PaperItem {
   type: string;
   options: string[];
   marks: number;
+  image?: string; // optional diagram / equation image (e.g. maths drawings)
 }
 
 export type AnswerKey = Record<string, { correctIndex: number; marks: number }>;
@@ -49,7 +62,7 @@ export type AnswerKey = Record<string, { correctIndex: number; marks: number }>;
  */
 export function buildPaper(
   exam: CbtExam,
-  questions: { id: string; text: string; type: string; options: unknown; correctIndex: number; marks: number }[]
+  questions: { id: string; text: string; type: string; options: unknown; correctIndex: number; marks: number; image?: string }[]
 ): { paper: PaperItem[]; answerKey: AnswerKey } {
   let pool = [...questions];
 
@@ -78,6 +91,7 @@ export function buildPaper(
       type: q.type,
       options,
       marks: q.marks,
+      image: q.image || undefined,
     });
     answerKey[q.id] = { correctIndex, marks: q.marks };
   }
@@ -145,7 +159,9 @@ export function parseAnswerKey(raw: Prisma.JsonValue): AnswerKey {
 
 /**
  * Grade an attempt and mark it SUBMITTED (idempotent).
- * Used by the submit endpoint and by auto-close when the deadline passes.
+ * Used by the submit endpoint and by auto-close when the pausable clock runs out.
+ * NOTE: scores are NOT auto-pushed into the results sheet here — teachers transfer
+ * them manually via the "Push scores to Results" button (Submissions tab).
  */
 export async function finalizeAttempt(
   attemptId: string,
@@ -190,8 +206,253 @@ export async function finalizeAttempt(
   return { ok: true, score: grade.score, totalMarks: grade.totalMarks, percentage: grade.percentage };
 }
 
-/** How long (ms) after deadline a late submit is still accepted & auto-flagged */
-export const SUBMIT_GRACE_MS = 30_000;
+// ============================================================
+// PAUSABLE EXAM CLOCK
+// The clock only runs while the student is connected: each
+// confirmed ping (answer save / heartbeat / resume) subtracts
+// the time elapsed since the previous confirmed ping. Logout,
+// tab close or a dropped network therefore pauses the countdown
+// automatically — on re-login the student continues exactly
+// where they stopped. The exam window (exam.endsAt) remains the
+// hard cap: once it passes, any in-progress attempt is closed.
+// ============================================================
+
+export interface TickResult {
+  expired: boolean; // true -> attempt was just auto-finalized (time up or window closed)
+  remainingSeconds: number;
+  status: "IN_PROGRESS" | "SUBMITTED";
+  score?: number;
+  totalMarks?: number;
+  percentage?: number;
+}
+
+/**
+ * Advance the pausable clock of an attempt.
+ * - SUBMITTED attempts are a no-op (returns the stored result).
+ * - Legacy attempts (created before the pausable clock) are adopted from deadlineAt.
+ * - Time up or exam window closed -> auto-finalize (idempotent).
+ * - Otherwise: subtract elapsed time since the last confirmed ping. The update is
+ *   optimistic-locked on lastActiveAt so a heartbeat racing an answer-save can
+ *   never subtract the same interval twice.
+ */
+export async function tickAttempt(
+  attempt: Pick<
+    CbtAttempt,
+    "id" | "tenantId" | "status" | "remainingSeconds" | "lastActiveAt" | "startedAt" | "deadlineAt" | "score" | "totalMarks"
+  >,
+  examEndsAt: Date,
+  now: Date = new Date()
+): Promise<TickResult> {
+  if (attempt.status === "SUBMITTED") {
+    const percentage = attempt.totalMarks > 0 ? Math.round((attempt.score / attempt.totalMarks) * 1000) / 10 : 0;
+    return {
+      expired: false,
+      remainingSeconds: 0,
+      status: "SUBMITTED",
+      score: attempt.score,
+      totalMarks: attempt.totalMarks,
+      percentage,
+    };
+  }
+
+  let remaining = attempt.remainingSeconds || 0;
+  let lastActive = attempt.lastActiveAt ?? attempt.startedAt;
+
+  if (remaining <= 0 && attempt.deadlineAt) {
+    // Legacy attempt from before the pausable clock — adopt what was left of the absolute deadline
+    remaining = Math.floor((attempt.deadlineAt.getTime() - now.getTime()) / 1000);
+  }
+
+  const windowClosed = now.getTime() > examEndsAt.getTime();
+  const elapsed = Math.max(0, Math.floor((now.getTime() - lastActive.getTime()) / 1000));
+  remaining = remaining - elapsed;
+
+  if (remaining <= 0 || windowClosed) {
+    const result = await finalizeAttempt(attempt.id, attempt.tenantId, true);
+    if (!result.ok) {
+      // Grading hiccup — leave the attempt open and report the current clock
+      return { expired: false, remainingSeconds: Math.max(0, remaining), status: "IN_PROGRESS" };
+    }
+    return {
+      expired: true,
+      remainingSeconds: 0,
+      status: "SUBMITTED",
+      score: result.score,
+      totalMarks: result.totalMarks,
+      percentage: result.percentage,
+    };
+  }
+
+  const clamped = Math.floor(remaining);
+  await db.cbtAttempt.updateMany({
+    where: { id: attempt.id, status: "IN_PROGRESS", lastActiveAt: lastActive },
+    data: { remainingSeconds: clamped, lastActiveAt: now },
+  });
+
+  return { expired: false, remainingSeconds: clamped, status: "IN_PROGRESS" };
+}
+
+export type AssessmentKey = "CA1" | "CA2" | "CA3" | "EXAM";
+
+export interface AssessmentTarget {
+  key: AssessmentKey;
+  field: "firstCa" | "secondCa" | "thirdCa" | "exam";
+  max: number;
+  label: string;
+}
+
+/**
+ * Map an exam's assessmentType to the ExamScore column + configured max mark.
+ * Returns null when the exam is not linked to results (practice test) or the
+ * type is unknown / disabled (e.g. CA3 when the school uses only 2 CAs).
+ */
+export function resolveAssessmentTarget(
+  assessmentType: string,
+  settings: { caCount: number; ca1Max: number; ca2Max: number; ca3Max: number; ca1Label: string; ca2Label: string; ca3Label: string; examMax: number; examLabel: string } | null
+): AssessmentTarget | null {
+  const s = settings ?? { caCount: 2, ca1Max: 15, ca2Max: 15, ca3Max: 10, ca1Label: "1st CA", ca2Label: "2nd CA", ca3Label: "3rd CA", examMax: 60, examLabel: "Exam" };
+  switch ((assessmentType || "").toUpperCase()) {
+    case "CA1":
+      return { key: "CA1", field: "firstCa", max: s.ca1Max, label: s.ca1Label };
+    case "CA2":
+      return { key: "CA2", field: "secondCa", max: s.ca2Max, label: s.ca2Label };
+    case "CA3":
+      if (s.caCount < 3) return null;
+      return { key: "CA3", field: "thirdCa", max: s.ca3Max, label: s.ca3Label };
+    case "EXAM":
+      return { key: "EXAM", field: "exam", max: s.examMax, label: s.examLabel };
+    default:
+      return null;
+  }
+}
+
+/** Load the tenant's CA Assessment settings (creates nothing — falls back to defaults) */
+export async function loadAssessmentSettings(tenantId: string) {
+  try {
+    const settings = await db.schoolSettings.findFirst({ where: { tenantId } });
+    return settings;
+  } catch {
+    return null;
+  }
+}
+
+/** Rescale a raw CBT score (score/totalMarks) into the configured assessment max — 1 decimal place */
+export function scaleScore(score: number, totalMarks: number, max: number): number {
+  if (totalMarks <= 0 || max <= 0) return 0;
+  return Math.round((score / totalMarks) * max * 10) / 10;
+}
+
+async function upsertExamScore(
+  exam: { tenantId: string; session: string; term: string; class: string; subject: string },
+  target: AssessmentTarget,
+  studentName: string,
+  score: number,
+  totalMarks: number
+): Promise<{ synced: boolean; scaled: number }> {
+  const scaled = scaleScore(score, totalMarks, target.max);
+
+  // Case-insensitive match on fullname — mirrors how the results engine
+  // normalizes student names when grouping.
+  const existing = await db.examScore.findFirst({
+    where: {
+      tenantId: exam.tenantId,
+      session: exam.session,
+      class: exam.class,
+      term: exam.term,
+      subject: { equals: exam.subject, mode: "insensitive" },
+      fullname: { equals: studentName, mode: "insensitive" },
+    },
+  });
+
+  if (existing) {
+    const current = Number(existing[target.field] ?? 0);
+    if (scaled <= current) return { synced: false, scaled }; // keep the better score
+    const merged = {
+      firstCa: Number(existing.firstCa ?? 0),
+      secondCa: Number(existing.secondCa ?? 0),
+      thirdCa: Number(existing.thirdCa ?? 0),
+      exam: Number(existing.exam ?? 0),
+      [target.field]: scaled,
+    };
+    const total = merged.firstCa + merged.secondCa + merged.thirdCa + merged.exam;
+    await db.examScore.update({
+      where: { id: existing.id },
+      data: { [target.field]: scaled, total } as Prisma.ExamScoreUncheckedUpdateInput,
+    });
+    return { synced: true, scaled };
+  }
+
+  const create: Record<string, unknown> = {
+    tenantId: exam.tenantId,
+    session: exam.session,
+    class: exam.class,
+    term: exam.term,
+    fullname: studentName,
+    subject: exam.subject,
+    total: scaled,
+  };
+  create[target.field] = scaled;
+  await db.examScore.create({ data: create as Prisma.ExamScoreUncheckedCreateInput });
+  return { synced: true, scaled };
+}
+
+/**
+ * Push every submitted attempt's best score for an exam into ExamScore.
+ * This is the ONLY path scores take into the results sheet — a deliberate
+ * manual trigger ("Push scores to Results" in the Submissions tab) so
+ * teachers control exactly when grades land on the report card.
+ */
+export async function syncExamScoresToResults(
+  tenantId: string,
+  examId: string
+): Promise<{ ok: boolean; message: string; syncedCount?: number; scaledByStudent?: Record<string, number> }> {
+  const exam = await db.cbtExam.findFirst({
+    where: { id: examId, tenantId },
+    select: { id: true, title: true, tenantId: true, assessmentType: true, session: true, term: true, class: true, subject: true },
+  });
+  if (!exam) return { ok: false, message: "Exam not found" };
+  if (!exam.assessmentType) {
+    return { ok: false, message: "This exam is not linked to an assessment type — edit the exam and pick one (1st CA, 2nd CA, Exam...) first" };
+  }
+
+  const settings = await loadAssessmentSettings(tenantId);
+  const target = resolveAssessmentTarget(exam.assessmentType, settings);
+  if (!target) {
+    return { ok: false, message: "The linked assessment type is not available in your CA Assessment settings" };
+  }
+
+  const attempts = await db.cbtAttempt.findMany({
+    where: { tenantId, examId, status: "SUBMITTED" },
+    select: { studentId: true, studentName: true, score: true, totalMarks: true, attemptNo: true },
+  });
+  if (attempts.length === 0) {
+    return { ok: false, message: "No submitted attempts to push yet" };
+  }
+
+  // Best attempt per student (highest raw score; tie -> latest attempt)
+  const best = new Map<string, { studentName: string; score: number; totalMarks: number; attemptNo: number }>();
+  for (const a of attempts) {
+    const cur = best.get(a.studentId);
+    if (!cur || a.score > cur.score || (a.score === cur.score && a.attemptNo > cur.attemptNo)) {
+      best.set(a.studentId, { studentName: a.studentName, score: a.score, totalMarks: a.totalMarks, attemptNo: a.attemptNo });
+    }
+  }
+
+  let syncedCount = 0;
+  const scaledByStudent: Record<string, number> = {};
+  for (const [studentId, a] of best) {
+    const r = await upsertExamScore(exam, target, a.studentName, a.score, a.totalMarks);
+    scaledByStudent[a.studentName || studentId] = r.scaled;
+    if (r.synced) syncedCount++;
+  }
+
+  return {
+    ok: true,
+    message: `Scores pushed to results — ${syncedCount} updated, ${best.size - syncedCount} already up to date (${target.label}, out of ${target.max})`,
+    syncedCount,
+    scaledByStudent,
+  };
+}
 
 export interface StudentAuth {
   userId: string;

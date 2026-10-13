@@ -126,6 +126,7 @@ export function TeacherAiAssistant() {
   const [isSaving, setIsSaving] = useState(false)
   const [dailyLimit, setDailyLimit] = useState(20)
   const [dailyUsed, setDailyUsed] = useState(0)
+  const [genStatus, setGenStatus] = useState('')
 
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
 
@@ -191,6 +192,7 @@ export function TeacherAiAssistant() {
     }
     setIsGenerating(true)
     setGeneratedContent('')
+    setGenStatus('')
     setViewingResource(null)
     try {
       const res = await fetch('/api/portal/teacher/ai/generate', {
@@ -209,18 +211,64 @@ export function TeacherAiAssistant() {
       const reader = res.body?.getReader()
       const decoder = new TextDecoder()
       if (!reader) throw new Error('No response stream')
+
+      // The API streams NDJSON control lines (meta/status/data) mixed with raw
+      // content text. Only content lines belong in the lesson note.
+      let buffer = ''
+      const handleLine = (rawLine: string) => {
+        const line = rawLine.trim()
+        if (!line) return
+        if (line.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(line)
+            if (parsed.type === 'meta') {
+              if (typeof parsed.total === 'number') setDailyLimit(parsed.total)
+              if (typeof parsed.remaining === 'number') setDailyUsed(Math.max(0, parsed.total - parsed.remaining))
+            } else if (parsed.type === 'status') {
+              setGenStatus(parsed.message || '')
+            } else if (parsed.type === 'data' && parsed.content?.weeks) {
+              // Offline template fallback — render the weeks as readable markdown
+              const md = (parsed.content.weeks as Array<Record<string, unknown>>).map((w) => {
+                const steps = Array.isArray(w.presentation) ? (w.presentation as Array<Record<string, unknown>>) : []
+                return [
+                  `## Week ${w.week}`,
+                  `- **Topic:** ${Array.isArray(w.topics) ? (w.topics as string[]).join(', ') : ''}`,
+                  `- **Performance Objectives:** ${w.performanceObjectives || ''}`,
+                  `- **Previous Knowledge:** ${w.previousKnowledge || ''}`,
+                  `- **Instructional Materials:** ${w.instructionalMaterials || ''}`,
+                  '- **Lesson Presentation:**',
+                  ...steps.map((s) => `  ${s.step}. **${s.title}** — ${s.content}`),
+                  `- **Evaluation:** ${w.evaluation || ''}`,
+                  `- **Assignment:** ${w.assignment || ''}`,
+                ].join('\n')
+              }).join('\n\n')
+              setGeneratedContent((prev) => prev + md + '\n')
+            }
+          } catch {
+            setGeneratedContent((prev) => prev + line + '\n')
+          }
+          return
+        }
+        setGeneratedContent((prev) => prev + line + '\n')
+      }
+
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
-        const text = decoder.decode(value, { stream: true })
-        setGeneratedContent((prev) => prev + text)
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() || ''
+        for (const line of lines) handleLine(line)
       }
+      if (buffer.trim()) handleLine(buffer)
+      setGenStatus('')
       toast.success('Content generated!')
       fetchDailyUsage()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Generation failed')
     } finally {
       setIsGenerating(false)
+      setGenStatus('')
     }
   }
 
@@ -458,6 +506,11 @@ export function TeacherAiAssistant() {
               <CardContent>
                 {isGenerating ? (
                   <div className="space-y-3">
+                    {genStatus && (
+                      <p className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                        <Loader2 className="size-3.5 animate-spin shrink-0" /> {genStatus}
+                      </p>
+                    )}
                     <Skeleton className="h-6 w-3/4" /><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-5/6" />
                     <Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-2/3" /><Skeleton className="h-4 w-full" />
                     <Skeleton className="h-4 w-4/5" />

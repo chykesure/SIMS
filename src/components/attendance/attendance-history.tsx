@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { History, Search, Loader2, QrCode, PencilLine, CalendarDays } from "lucide-react";
+import { History, Search, Loader2, QrCode, PencilLine, CalendarDays, Trash2 } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -107,6 +107,27 @@ export function HistoryTab({ classes }: { classes: string[] }) {
     }, 350);
     return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
   }, [lookupName, fClass]);
+
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const deleteSession = async (s: SessionRow) => {
+    const ok = window.confirm(
+      `Delete this register and ALL its ${s.recordCount} mark(s)?\n\n${s.class} — ${s.subject || "Daily register"} — ${fmtDate(s.date)}\n\nThis cannot be undone.`
+    );
+    if (!ok) return;
+    setDeletingId(s.id);
+    try {
+      const res = await fetch(`/api/attendance/sessions/${s.id}?force=true`, { method: "DELETE" });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.message || "Failed to delete register");
+      toast.success("Register deleted");
+      loadSessions();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to delete register");
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const loadStudentHistory = useCallback(async (s: StudentLite) => {
     setStudent(s);
@@ -255,6 +276,7 @@ export function HistoryTab({ classes }: { classes: string[] }) {
                     <TableHead className="text-center">P / A / L / E</TableHead>
                     <TableHead className="hidden sm:table-cell">Mode</TableHead>
                     <TableHead>Status</TableHead>
+                    <TableHead className="w-14" />
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -283,6 +305,18 @@ export function HistoryTab({ classes }: { classes: string[] }) {
                         <Badge variant="outline" className={s.status === "ACTIVE" ? "bg-emerald-50 text-emerald-700" : "bg-slate-50 text-slate-600"}>
                           {s.status === "ACTIVE" ? "Active" : "Closed"}
                         </Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 w-8 p-0 text-red-600 hover:text-red-700 hover:bg-red-50"
+                          disabled={deletingId === s.id}
+                          onClick={() => deleteSession(s)}
+                          title="Delete register and all its marks"
+                        >
+                          {deletingId === s.id ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+                        </Button>
                       </TableCell>
                     </TableRow>
                   ))}

@@ -52,19 +52,39 @@ export async function GET(request: Request) {
       );
     }
 
-    // Fetch all active assignments for the tenant
-    const assignments = await db.assignment.findMany({
-      where: { tenantId },
-      orderBy: { createdAt: "desc" },
-      include: {
-        classroom: {
-          select: { id: true, name: true, subject: true, section: true },
+    // Only show assignments from classrooms that match THIS student's class.
+    // A classroom matches when its name or section equals the student's class
+    // (case-insensitive).
+    const klass = (student.class || "").trim();
+    const matchingClassrooms = klass
+      ? await db.classroom.findMany({
+        where: {
+          tenantId,
+          OR: [
+            { name: { equals: klass, mode: "insensitive" as const } },
+            { section: { equals: klass, mode: "insensitive" as const } },
+          ],
         },
-        _count: {
-          select: { submissions: true },
+        select: { id: true },
+      })
+      : [];
+    const classroomIds = matchingClassrooms.map((c) => c.id);
+
+    // Fetch assignments for the student's classrooms only
+    const assignments = classroomIds.length
+      ? await db.assignment.findMany({
+        where: { tenantId, classroomId: { in: classroomIds } },
+        orderBy: { createdAt: "desc" },
+        include: {
+          classroom: {
+            select: { id: true, name: true, subject: true, section: true },
+          },
+          _count: {
+            select: { submissions: true },
+          },
         },
-      },
-    });
+      })
+      : [];
 
     // Fetch all submissions by this student
     const submissions = await db.submission.findMany({

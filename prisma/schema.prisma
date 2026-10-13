@@ -1052,6 +1052,8 @@ model CbtExam {
   startsAt         DateTime
   endsAt           DateTime
   status           CbtExamStatus @default(DRAFT)
+  assessmentType   String  @default("") // "", "CA1", "CA2", "CA3", "EXAM" — maps score into the matching ExamScore column (from School Settings CA Assessment)
+  showResultToStudent Boolean @default(false) // when false, students never see their score — admin pushes to results instead
   createdBy        String @default("")
   createdByName    String @default("")
   createdAt        DateTime @default(now())
@@ -1091,7 +1093,9 @@ model CbtAttempt {
   paper         Json                   // served questions WITHOUT answers: [{ id, text, type, options[], marks }]
   answerKey     Json                   // server-only: { [questionId]: { correctIndex, marks } }
   startedAt     DateTime @default(now())
-  deadlineAt    DateTime               // server-enforced: startedAt + exam.durationMinutes
+  deadlineAt    DateTime?              // legacy absolute cap — kept for old rows; new attempts use the pausable remainingSeconds clock
+  lastActiveAt  DateTime @default(now()) // last server-confirmed activity — the clock only runs between confirmed pings, so offline/logout = paused
+  remainingSeconds Int    @default(0)     // server-tracked remaining time (pausable countdown)
   submittedAt   DateTime?
   status        CbtAttemptStatus @default(IN_PROGRESS)
   autoSubmitted Boolean  @default(false)

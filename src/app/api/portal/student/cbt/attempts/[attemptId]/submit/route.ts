@@ -1,10 +1,13 @@
 // src/app/api/portal/student/cbt/attempts/[attemptId]/submit/route.ts
 // Submit an attempt: server-side grading against the answer key.
-// Late submissions (within grace) are accepted but flagged autoSubmitted = true.
+// Advances the pausable clock first — if time ran out (or the exam window
+// closed) the attempt is flagged autoSubmitted = true.
+// The result is only returned to the student when the exam's
+// showResultToStudent setting is ON; scores always stay visible to staff.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { requireStudent, finalizeAttempt, SUBMIT_GRACE_MS } from "@/lib/cbt";
+import { requireStudent, finalizeAttempt, tickAttempt } from "@/lib/cbt";
 
 export async function POST(
   request: Request,
@@ -20,33 +23,50 @@ export async function POST(
 
     const attempt = await db.cbtAttempt.findFirst({
       where: { id: attemptId, tenantId: student.tenantId, studentId: student.id },
+      include: { exam: { select: { endsAt: true, showResultToStudent: true } } },
     });
     if (!attempt) return NextResponse.json({ success: false, message: "Attempt not found" }, { status: 404 });
 
-    const now = new Date();
+    const showResult = attempt.exam.showResultToStudent;
+
     if (attempt.status === "SUBMITTED") {
-      // Idempotent — return existing result
+      // Idempotent — return the existing result (gated by the visibility setting)
       const percentage = attempt.totalMarks > 0 ? Math.round((attempt.score / attempt.totalMarks) * 1000) / 10 : 0;
       return NextResponse.json({
         success: true,
-        data: { result: { score: attempt.score, totalMarks: attempt.totalMarks, percentage } },
+        data: {
+          result: showResult ? { score: attempt.score, totalMarks: attempt.totalMarks, percentage } : null,
+          resultHidden: !showResult,
+        },
       });
     }
 
-    const auto = now > attempt.deadlineAt;
-    if (auto && now > new Date(attempt.deadlineAt.getTime() + SUBMIT_GRACE_MS)) {
-      // Way past grace — finalize as auto-submitted anyway (timer integrity wins)
-      const result = await finalizeAttempt(attempt.id, student.tenantId, true);
-      if (!result.ok) return NextResponse.json({ success: false, message: result.message }, { status: 500 });
-      return NextResponse.json({ success: true, data: { result, autoSubmitted: true } });
-    }
+    // Advance the pausable clock — this auto-finalizes when time is up or the window closed
+    const tick = await tickAttempt(attempt, attempt.exam.endsAt);
 
-    const result = await finalizeAttempt(attempt.id, student.tenantId, auto);
-    if (!result.ok) return NextResponse.json({ success: false, message: result.message }, { status: 500 });
+    let result: { score: number; totalMarks: number; percentage: number };
+    let auto = false;
+
+    if (tick.expired) {
+      auto = true;
+      result = {
+        score: tick.score ?? 0,
+        totalMarks: tick.totalMarks ?? 0,
+        percentage: tick.percentage ?? 0,
+      };
+    } else {
+      const graded = await finalizeAttempt(attempt.id, student.tenantId, false);
+      if (!graded.ok) return NextResponse.json({ success: false, message: graded.message }, { status: 500 });
+      result = { score: graded.score, totalMarks: graded.totalMarks, percentage: graded.percentage };
+    }
 
     return NextResponse.json({
       success: true,
-      data: { result: { score: result.score, totalMarks: result.totalMarks, percentage: result.percentage }, autoSubmitted: auto },
+      data: {
+        result: showResult ? result : null,
+        resultHidden: !showResult,
+        autoSubmitted: auto,
+      },
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Unknown error occurred";

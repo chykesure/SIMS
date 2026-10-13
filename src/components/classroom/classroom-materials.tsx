@@ -39,7 +39,7 @@ const TYPE_STYLE: Record<string, string> = {
   document: "bg-emerald-50 text-emerald-600",
 };
 
-export function ClassroomMaterials() {
+export function ClassroomMaterials({ alwaysShow = false }: { alwaysShow?: boolean }) {
   const [materials, setMaterials] = useState<Material[] | null>(null);
 
   useEffect(() => {
@@ -58,7 +58,31 @@ export function ClassroomMaterials() {
   }, []);
 
   // still loading → show nothing (avoid layout noise); empty → hide entirely
-  if (materials === null || materials.length === 0) return null;
+  // still loading → show nothing (avoid layout noise)
+  // empty → hide entirely, unless alwaysShow asks for an empty state
+  if (materials === null) return null;
+  if (materials.length === 0) {
+    if (!alwaysShow) return null;
+    return (
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
+            <FolderOpen className="size-4 text-muted-foreground" />
+            Class Materials
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="flex flex-col items-center gap-1.5 rounded-lg border border-dashed py-8 text-center">
+            <FolderOpen className="size-8 text-muted-foreground/40" />
+            <p className="text-sm font-medium">No materials yet</p>
+            <p className="text-xs text-muted-foreground">
+              Notes, links and files your teachers share for your class will appear here.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <Card>

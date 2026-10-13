@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Pencil, Trash2, Search, FileQuestion, Loader2 } from "lucide-react";
+import { Plus, Pencil, Trash2, Search, FileQuestion, Loader2, Upload, FileDown, ImageIcon, X } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -36,6 +36,7 @@ export interface CbtQuestionRow {
   correctIndex: number;
   marks: number;
   explanation: string;
+  image: string;
 }
 
 interface FormState {
@@ -48,13 +49,105 @@ interface FormState {
   correctIndex: number;
   marks: number;
   explanation: string;
+  image: string; // /api/files/<id> URL — optional diagram (e.g. maths drawings)
 }
 
 function emptyForm(): FormState {
-  return { subject: "", class: "", type: "MCQ", text: "", options: ["", "", "", ""], correctIndex: 0, marks: 1, explanation: "" };
+  return { subject: "", class: "", type: "MCQ", text: "", options: ["", "", "", ""], correctIndex: 0, marks: 1, explanation: "", image: "" };
 }
 
 const TRUE_FALSE_OPTIONS = ["True", "False"];
+
+// ─── Bulk import helpers ────────────────────────────
+
+interface ParsedQuestion {
+  text: string;
+  type: "MCQ" | "TRUE_FALSE";
+  options: string[];
+  correctIndex: number;
+  marks: number;
+  explanation: string;
+}
+
+// Minimal CSV parser — supports quoted fields and escaped quotes ("")
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let cur: string[] = [];
+  let field = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; }
+        else inQuotes = false;
+      } else field += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === ',') { cur.push(field); field = ''; }
+    else if (ch === '\n') { cur.push(field); rows.push(cur); cur = []; field = ''; }
+    else if (ch === '\r') { /* skip */ }
+    else field += ch;
+  }
+  if (field.length > 0 || cur.length > 0) { cur.push(field); rows.push(cur); }
+  return rows.filter((r) => r.some((c) => c.trim().length > 0));
+}
+
+function parseType(raw: string): "MCQ" | "TRUE_FALSE" {
+  const t = raw.trim().toUpperCase().replace(/[\s_/-]/g, "");
+  return t === "TF" || t === "TRUEFALSE" || t === "BOOLEAN" ? "TRUE_FALSE" : "MCQ";
+}
+
+function parseCorrect(raw: string, type: "MCQ" | "TRUE_FALSE"): number {
+  const t = raw.trim().toUpperCase();
+  if (type === "TRUE_FALSE") {
+    if (["TRUE", "T", "A", "1"].includes(t)) return 0;
+    return 1; // anything else means False
+  }
+  if (/^[A-D]$/.test(t)) return t.charCodeAt(0) - 65;
+  if (/^[1-4]$/.test(t)) return parseInt(t, 10) - 1;
+  return -1;
+}
+
+function parseQuestions(raw: string): { questions: ParsedQuestion[]; errors: string[] } {
+  const questions: ParsedQuestion[] = [];
+  const errors: string[] = [];
+  if (!raw.trim()) return { questions, errors };
+
+  const rows = parseCsv(raw);
+  rows.forEach((cols, i) => {
+    const row = i + 1;
+    // Skip a header row
+    if (i === 0 && cols[0]?.trim().toLowerCase() === "question") return;
+
+    const text = (cols[0] || "").trim();
+    if (!text) { errors.push(`Row ${row}: empty question`); return; }
+
+    const type = parseType(cols[1] || "MCQ");
+    let options: string[];
+    let correctIndex: number;
+
+    if (type === "TRUE_FALSE") {
+      options = [...TRUE_FALSE_OPTIONS];
+      correctIndex = parseCorrect(cols[6] || "True", type); // correct col: True/False/A/B
+    } else {
+      options = [cols[2], cols[3], cols[4], cols[5]].map((c) => (c || "").trim()).filter(Boolean);
+      correctIndex = parseCorrect(cols[6] || "", type);
+      if (options.length < 2) { errors.push(`Row ${row}: needs at least 2 options`); return; }
+      if (correctIndex < 0 || correctIndex >= options.length) { errors.push(`Row ${row}: correct option must be A-${String.fromCharCode(64 + options.length)}`); return; }
+    }
+
+    const marks = Math.max(1, Math.min(100, parseInt((cols[7] || "1").trim(), 10) || 1));
+    questions.push({ text, type, options, correctIndex, marks, explanation: "" });
+  });
+
+  return { questions, errors };
+}
+
+const TEMPLATE_CSV = `question,type,A,B,C,D,correct,marks
+"What is 2 + 2?",MCQ,3,4,5,6,B,1
+"The sun is a star.",TF,,,,,True,1
+"Which are primary colours?",MCQ,Red,Blue,Green,Gold,ABC,2
+`;
 
 export function QuestionsTab({ subjects, classes }: { subjects: string[]; classes: string[] }) {
   const [questions, setQuestions] = useState<CbtQuestionRow[]>([]);
@@ -73,7 +166,17 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
   // form dialog
   const [dialogOpen, setDialogOpen] = useState(false);
   const [form, setForm] = useState<FormState>(emptyForm());
+  const [imageUploading, setImageUploading] = useState(false);
+  const imageFileRef = useRef<HTMLInputElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<CbtQuestionRow | null>(null);
+
+  // bulk import dialog
+  const [importOpen, setImportOpen] = useState(false);
+  const [importSubject, setImportSubject] = useState("");
+  const [importClass, setImportClass] = useState("all");
+  const [importText, setImportText] = useState("");
+  const [importing, setImporting] = useState(false);
+  const importFileRef = useRef<HTMLInputElement>(null);
 
   const loadQuestions = useCallback(async (opts?: { subject?: string; class?: string; type?: string; search?: string }) => {
     setLoading(true);
@@ -121,11 +224,41 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       correctIndex: q.correctIndex,
       marks: q.marks,
       explanation: q.explanation || "",
+      image: q.image || "",
     });
     setDialogOpen(true);
   };
 
-  const handleSubmit = async () => {
+  // ── Question image (diagram / maths drawing) ──
+  const handleImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please choose an image file (JPG, PNG, GIF, WebP)");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("Image is too large — keep it under 5 MB");
+      return;
+    }
+    setImageUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/upload", { method: "POST", body: fd });
+      const json = await res.json();
+      if (!res.ok || !json.success || !json.url) throw new Error(json.message || "Upload failed");
+      setForm((f) => ({ ...f, image: json.url }));
+      toast.success("Diagram attached");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not upload the image");
+    } finally {
+      setImageUploading(false);
+      if (imageFileRef.current) imageFileRef.current.value = "";
+    }
+  };
+
+  const handleSubmit = async (stay = false) => {
     if (!form.subject) { toast.error("Select a subject"); return; }
     if (!form.text.trim()) { toast.error("Enter the question text"); return; }
 
@@ -147,6 +280,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
         correctIndex: form.correctIndex,
         marks: form.marks,
         explanation: form.explanation,
+        image: form.image,
       };
       const res = form.id
         ? await fetch(`/api/cbt/questions/${form.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
@@ -154,8 +288,23 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.message || "Failed to save question");
       toast.success(json.message || "Saved");
-      setDialogOpen(false);
-      loadQuestions({ subject: fSubject, class: fClass, type: fType, search });
+
+      if (!form.id && stay) {
+        // Fast entry: keep subject / class / type / marks, clear the rest
+        setForm((f) => ({
+          ...f,
+          id: undefined,
+          text: "",
+          options: f.type === "TRUE_FALSE" ? [...TRUE_FALSE_OPTIONS] : ["", "", "", ""],
+          correctIndex: 0,
+          explanation: "",
+          image: "",
+        }));
+        loadQuestions({ subject: fSubject, class: fClass, type: fType, search });
+      } else {
+        setDialogOpen(false);
+        loadQuestions({ subject: fSubject, class: fClass, type: fType, search });
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to save question");
     } finally {
@@ -174,6 +323,62 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       loadQuestions({ subject: fSubject, class: fClass, type: fType, search });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to delete");
+    }
+  };
+
+  // ── Bulk import ──
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportText(text);
+      toast.success(`Loaded ${file.name} — check the preview below`);
+    } catch {
+      toast.error("Could not read that file");
+    }
+    if (importFileRef.current) importFileRef.current.value = "";
+  };
+
+  const downloadTemplate = () => {
+    const blob = new Blob([TEMPLATE_CSV], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "cbt-questions-template.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const parsedImport = parseQuestions(importText);
+
+  const handleImport = async () => {
+    if (!importSubject) { toast.error("Select a subject for the imported questions"); return; }
+    if (parsedImport.questions.length === 0) {
+      toast.error(parsedImport.errors[0] || "No valid questions found — paste rows or upload a CSV");
+      return;
+    }
+    setImporting(true);
+    try {
+      const res = await fetch("/api/cbt/questions/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subject: importSubject,
+          class: importClass === "all" ? "" : importClass,
+          questions: parsedImport.questions,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.message || "Import failed");
+      toast.success(json.message || "Import complete");
+      setImportOpen(false);
+      setImportText("");
+      loadQuestions({ subject: fSubject, class: fClass, type: fType, search });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Import failed");
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -228,6 +433,9 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
               <SelectItem value="TRUE_FALSE">True/False</SelectItem>
             </SelectContent>
           </Select>
+          <Button variant="outline" onClick={() => { setImportSubject(fSubject !== "all" ? fSubject : ""); setImportClass(fClass); setImportOpen(true); }}>
+            <Upload className="size-4" /> Bulk Import
+          </Button>
           <Button onClick={openCreate}>
             <Plus className="size-4" /> Add Question
           </Button>
@@ -273,7 +481,14 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                     <TableRow key={q.id}>
                       <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
                       <TableCell className="max-w-sm">
-                        <p className="truncate text-sm font-medium">{q.text}</p>
+                        <p className="truncate text-sm font-medium">
+                          {q.text}
+                          {q.image && (
+                            <Badge variant="outline" className="ml-1.5 px-1.5 text-[10px] text-muted-foreground" title="Has a diagram/image">
+                              <ImageIcon className="size-3" />
+                            </Badge>
+                          )}
+                        </p>
                         <p className="truncate text-xs text-muted-foreground">
                           {q.options.map((o, oi) => (
                             <span key={oi} className={oi === q.correctIndex ? "font-semibold text-emerald-600" : ""}>
@@ -376,6 +591,35 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
               />
             </div>
 
+            <div className="space-y-1.5">
+              <Label>Diagram / image (optional)</Label>
+              {form.image ? (
+                <div className="relative inline-block rounded-lg border bg-muted/30 p-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={form.image} alt="Question diagram" className="max-h-40 rounded" />
+                  <button
+                    type="button"
+                    className="absolute -right-2 -top-2 flex size-6 items-center justify-center rounded-full bg-red-600 text-white shadow hover:bg-red-700"
+                    onClick={() => setForm((f) => ({ ...f, image: "" }))}
+                    title="Remove image"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div>
+                  <Button type="button" variant="outline" size="sm" onClick={() => imageFileRef.current?.click()} disabled={imageUploading}>
+                    {imageUploading ? <Loader2 className="size-4 animate-spin" /> : <ImageIcon className="size-4" />}
+                    Attach image
+                  </Button>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Perfect for maths drawings, geometry diagrams, graphs or tables — students see it with the question (JPG/PNG, max 5 MB).
+                  </p>
+                </div>
+              )}
+              <input ref={imageFileRef} type="file" accept="image/*" className="hidden" onChange={handleImageFile} />
+            </div>
+
             <div className="space-y-2">
               <Label>{form.type === "TRUE_FALSE" ? "Options (fixed)" : "Options *"}</Label>
               {form.type === "TRUE_FALSE" ? (
@@ -421,9 +665,97 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
 
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)} disabled={saving}>Cancel</Button>
-            <Button onClick={handleSubmit} disabled={saving}>
+            {!form.id && (
+              <Button variant="secondary" onClick={() => handleSubmit(true)} disabled={saving} title="Save and keep this subject & class for the next question">
+                Save &amp; add next
+              </Button>
+            )}
+            <Button onClick={() => handleSubmit(false)} disabled={saving}>
               {saving && <Loader2 className="size-4 animate-spin" />}
               {form.id ? "Save changes" : "Add question"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Bulk import dialog */}
+      <Dialog open={importOpen} onOpenChange={setImportOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Bulk Import Questions</DialogTitle>
+            <DialogDescription>
+              Upload a CSV file (Excel → Save As → CSV) or paste rows. Every imported question gets the subject &amp; class chosen below.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Subject *</Label>
+                <Select value={importSubject || undefined} onValueChange={setImportSubject}>
+                  <SelectTrigger><SelectValue placeholder="Select subject" /></SelectTrigger>
+                  <SelectContent>
+                    {subjects.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Class</Label>
+                <Select value={importClass} onValueChange={setImportClass}>
+                  <SelectTrigger><SelectValue placeholder="Any class" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Any class</SelectItem>
+                    {classes.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => importFileRef.current?.click()}>
+                <Upload className="size-3.5" /> Upload CSV file
+              </Button>
+              <input
+                ref={importFileRef}
+                type="file"
+                accept=".csv,.txt"
+                className="hidden"
+                onChange={handleImportFile}
+              />
+              <Button variant="ghost" size="sm" onClick={downloadTemplate}>
+                <FileDown className="size-3.5" /> Download template
+              </Button>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>Or paste rows (question, type, A, B, C, D, correct, marks)</Label>
+              <Textarea
+                rows={8}
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                className="font-mono text-xs"
+                placeholder={'What is 2 + 2?,MCQ,3,4,5,6,B,1\nThe sun is a star.,TF,,,,,True,1'}
+              />
+              <p className="text-xs text-muted-foreground">
+                Type: MCQ or TF. Correct: A/B/C/D (or True/False for TF). Marks optional, default 1. Use quotes around text that contains commas.
+              </p>
+            </div>
+
+            {importText.trim() && (
+              <div className="rounded-lg border bg-muted/30 px-3 py-2 text-sm">
+                <span className="font-semibold text-emerald-600">{parsedImport.questions.length} ready</span>
+                {parsedImport.errors.length > 0 && (
+                  <span className="text-red-600"> · {parsedImport.errors.length} problem row(s): {parsedImport.errors.slice(0, 3).join(", ")}{parsedImport.errors.length > 3 ? "…" : ""}</span>
+                )}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setImportOpen(false)} disabled={importing}>Cancel</Button>
+            <Button onClick={handleImport} disabled={importing || parsedImport.questions.length === 0}>
+              {importing ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
+              Import {parsedImport.questions.length > 0 ? parsedImport.questions.length : ""} question{parsedImport.questions.length === 1 ? "" : "s"}
             </Button>
           </DialogFooter>
         </DialogContent>

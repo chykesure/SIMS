@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Loader2, Save, Lock, LockOpen, CheckCheck, Search, Users } from "lucide-react";
+import { Loader2, Save, Lock, LockOpen, CheckCheck, Search, Users, Eraser, Trash2 } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -120,15 +120,39 @@ export function RegisterTab({ classes, onSaved }: { classes: string[]; onSaved: 
     setMarks(next);
   };
 
+  const deselectAll = () => setMarks({});
+
+  const deleteRegister = async () => {
+    if (!session) return;
+    const ok = window.confirm(
+      `Delete this register and ALL its marks?\n\n${session.class} — ${session.subject || "Daily register"} — ${session.date}\n\nThis cannot be undone.`
+    );
+    if (!ok) return;
+    try {
+      const res = await fetch(`/api/attendance/sessions/${session.id}?force=true`, { method: "DELETE" });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.message || "Failed to delete register");
+      toast.success("Register deleted");
+      setSession(null);
+      onSaved();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to delete register");
+    }
+  };
+
   const save = async (closeAfter?: boolean) => {
     if (!session) return;
-    const payload = roster.map((r) => ({ studentId: r.studentId, status: marks[r.studentId] || "ABSENT" }));
+    // Only send students that HAVE a mark; unmarked ones are cleared (deselected)
+    const payload = roster
+      .filter((r) => marks[r.studentId])
+      .map((r) => ({ studentId: r.studentId, studentName: r.fullname, status: marks[r.studentId] }));
+    const clearIds = roster.filter((r) => !marks[r.studentId]).map((r) => r.studentId);
     setSaving(true);
     try {
       const res = await fetch("/api/attendance/records", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId: session.id, marks: payload }),
+        body: JSON.stringify({ sessionId: session.id, marks: payload, clear: clearIds }),
       });
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.message || "Failed to save");
@@ -234,13 +258,25 @@ export function RegisterTab({ classes, onSaved }: { classes: string[]; onSaved: 
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-red-600 hover:text-red-700 hover:bg-red-50"
+              onClick={deleteRegister}
+              title="Delete this register and all its marks"
+            >
+              <Trash2 className="size-4" />
+            </Button>
             <Badge variant="outline" className={session.status === "ACTIVE" ? "bg-emerald-50 text-emerald-700" : "bg-slate-50 text-slate-600"}>
               {session.status === "ACTIVE" ? "Active" : "Closed"}
             </Badge>
             {session.status === "ACTIVE" ? (
               <>
                 <Button variant="outline" size="sm" onClick={() => setAll("PRESENT")}><CheckCheck className="size-4" /> All present</Button>
-                <Button size="sm" onClick={() => save(false)} disabled={saving || markedCount === 0}>
+                <Button variant="outline" size="sm" onClick={deselectAll} disabled={markedCount === 0} title="Clear all marks">
+                  <Eraser className="size-4" /> Deselect all
+                </Button>
+                <Button size="sm" onClick={() => save(false)} disabled={saving}>
                   {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />} Save
                 </Button>
                 <Button variant="secondary" size="sm" onClick={() => save(true)} disabled={saving}>
@@ -312,10 +348,16 @@ export function RegisterTab({ classes, onSaved }: { classes: string[]; onSaved: 
                           <button
                             key={s}
                             disabled={session.status !== "ACTIVE"}
-                            onClick={() => setMarks((m) => ({ ...m, [r.studentId]: s }))}
-                            className={`rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
-                              active ? meta.className : "bg-white text-muted-foreground hover:bg-muted"
-                            }`}
+                            onClick={() =>
+                              setMarks((m) => {
+                                const next = { ...m };
+                                if (next[r.studentId] === s) delete next[r.studentId]; // tap again to unmark
+                                else next[r.studentId] = s;
+                                return next;
+                              })
+                            }
+                            className={`rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${active ? meta.className : "bg-white text-muted-foreground hover:bg-muted"
+                              }`}
                             title={meta.label}
                           >
                             {meta.short}

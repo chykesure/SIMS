@@ -32,8 +32,24 @@ export async function GET(request: Request) {
       );
     }
 
+    const teacher = await db.teacher.findFirst({
+      where: { id: user.teacherId, tenantId },
+    });
+    const teacherSubject = (teacher?.subject || "").trim();
+
+    // Scope visibility: assignments this teacher created, classrooms they own,
+    // or classrooms whose subject matches the teacher's subject.
     const assignments = await db.assignment.findMany({
-      where: { tenantId },
+      where: {
+        tenantId,
+        OR: [
+          { createdBy: user.teacherId },
+          { classroom: { teacherId: user.teacherId } },
+          ...(teacherSubject
+            ? [{ classroom: { subject: { equals: teacherSubject, mode: "insensitive" as const } } }]
+            : []),
+        ],
+      },
       orderBy: { createdAt: "desc" },
       include: {
         classroom: {
@@ -166,6 +182,17 @@ export async function DELETE(request: Request) {
       return NextResponse.json(
         { success: false, message: "Assignment not found" },
         { status: 404 }
+      );
+    }
+
+    // Ownership guard — only the creator (or an Admin) can delete
+    const me = await db.user.findFirst({ where: { id: userId, tenantId } });
+    const role = ((me?.role as string) || "").toUpperCase();
+    const isCreator = !!me && (existing.createdBy === me.id || (me.teacherId && existing.createdBy === me.teacherId));
+    if (role !== "ADMIN" && !isCreator) {
+      return NextResponse.json(
+        { success: false, message: "Only the teacher who created this assignment or an Admin can delete it" },
+        { status: 403 }
       );
     }
 

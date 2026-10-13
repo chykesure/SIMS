@@ -5,6 +5,10 @@ function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
 }
 
+function getUserId(request: Request): string {
+  return request.headers.get("x-user-id") || "";
+}
+
 // GET /api/classrooms/materials?classroomId= — List materials for a classroom
 export async function GET(request: Request) {
   try {
@@ -19,10 +23,48 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const classroomId = searchParams.get("classroomId");
 
-    // classroomId is optional — when omitted, return all materials
-    // for the tenant (used by teacher & student portals)
+    // Students only see materials from classrooms matching THEIR class
+    let studentClassroomIds: string[] | null = null;
+    const userId = getUserId(request);
+    if (userId && !classroomId) {
+      const user = await db.user.findFirst({ where: { id: userId, tenantId } });
+      if (user && (user.role || "").toUpperCase() === "STUDENT" && user.studentId) {
+        const student = await db.student.findFirst({
+          where: { id: user.studentId, tenantId },
+          select: { class: true },
+        });
+        const klass = (student?.class || "").trim();
+        if (klass) {
+          const matches = await db.classroom.findMany({
+            where: {
+              tenantId,
+              OR: [
+                { name: { equals: klass, mode: "insensitive" as const } },
+                { section: { equals: klass, mode: "insensitive" as const } },
+              ],
+            },
+            select: { id: true },
+          });
+          studentClassroomIds = matches.map((c) => c.id);
+        } else {
+          studentClassroomIds = [];
+        }
+      }
+    }
+
+    // classroomId is optional — when omitted, return materials for the
+    // requester's scope (students: their class only; staff: whole tenant)
+    let where: Record<string, unknown>;
+    if (classroomId) {
+      where = { tenantId, classroomId };
+    } else if (studentClassroomIds) {
+      where = { tenantId, classroomId: { in: studentClassroomIds } };
+    } else {
+      where = { tenantId };
+    }
+
     const materials = await db.classMaterial.findMany({
-      where: classroomId ? { tenantId, classroomId } : { tenantId },
+      where,
       orderBy: { createdAt: "desc" },
       include: {
         classroom: {

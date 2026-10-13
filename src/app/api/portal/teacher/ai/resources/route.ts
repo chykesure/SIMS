@@ -69,11 +69,13 @@ export async function GET(request: Request) {
     }
 
     if (action === "daily-usage") {
-      const dailyLimit = parseInt(process.env.TEACHER_DAILY_AI_LIMIT || "20", 10);
+      const dailyLimit = parseInt(process.env.TEACHER_DAILY_AI_LIMIT || process.env.AI_DAILY_LIMIT || "20", 10);
       const today = new Date();
       today.setHours(0, 0, 0, 0);
+      // Count by the real Teacher id (TeacherActivity rows are written with it)
+      const me = await db.user.findFirst({ where: { id: userId, tenantId }, select: { teacherId: true } });
       const todayCount = await db.teacherActivity.count({
-        where: { tenantId, teacherId: userId, action: "generate", createdAt: { gte: today } },
+        where: { tenantId, teacherId: me?.teacherId || userId, action: "generate", createdAt: { gte: today } },
       });
       return NextResponse.json({
         success: true,
@@ -115,7 +117,7 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    const { resourceType, subject, className, topic, term, week, content, action } = body;
+    const { resourceType, subject, className, topic, term, week, content, action, title } = body;
 
     if (!subject || !topic || !content) {
       return NextResponse.json({ success: false, message: "Subject, topic, and content required" }, { status: 400 });
@@ -124,6 +126,8 @@ export async function POST(request: Request) {
     // Get teacher info
     const user = await db.user.findFirst({ where: { id: userId, tenantId } });
     const teacherName = user?.username || "";
+    // Points/usage tracking uses the real Teacher id (same as the generate route)
+    const activityTeacherId = user?.teacherId || userId;
 
     // Create the resource
     const resource = await db.aiResource.create({
@@ -131,6 +135,7 @@ export async function POST(request: Request) {
         tenantId,
         teacherId: userId,
         teacherName,
+        title: title || topic,
         subject,
         className: className || "",
         topic,
@@ -148,7 +153,7 @@ export async function POST(request: Request) {
     await db.teacherActivity.create({
       data: {
         tenantId,
-        teacherId: userId,
+        teacherId: activityTeacherId,
         teacherName,
         action: "generate",
         points: 5,
@@ -190,6 +195,8 @@ export async function PATCH(request: Request) {
     const body = await request.json();
     const { id, action } = body;
     const user = await db.user.findFirst({ where: { id: userId, tenantId } });
+    // Points/usage tracking uses the real Teacher id (same as the generate route)
+    const activityTeacherId = user?.teacherId || userId;
 
     if (action === "publish") {
       const resource = await db.aiResource.update({
@@ -219,10 +226,12 @@ export async function PATCH(request: Request) {
           approvedAt: new Date(),
         },
       });
+      // Award the resource OWNER — resolve their real Teacher id for consistent points
+      const owner = await db.user.findFirst({ where: { id: resource.teacherId }, select: { teacherId: true } });
       await db.teacherActivity.create({
         data: {
           tenantId,
-          teacherId: resource.teacherId,
+          teacherId: owner?.teacherId || resource.teacherId,
           teacherName: resource.teacherName,
           action: "approved",
           points: 10,
@@ -241,7 +250,7 @@ export async function PATCH(request: Request) {
         await db.teacherActivity.create({
           data: {
             tenantId,
-            teacherId: userId,
+            teacherId: activityTeacherId,
             teacherName: user?.username || "",
             action: "download",
             points: 5,
@@ -286,10 +295,11 @@ export async function DELETE(request: Request) {
 
     // Deduct points
     if (pointsToDeduct > 0) {
+      const me = await db.user.findFirst({ where: { id: userId, tenantId }, select: { teacherId: true } });
       await db.teacherActivity.create({
         data: {
           tenantId,
-          teacherId: userId,
+          teacherId: me?.teacherId || userId,
           teacherName: resource.teacherName || "",
           action: "delete",
           points: -pointsToDeduct,

@@ -1,12 +1,13 @@
 // src/app/api/portal/student/cbt/attempts/[attemptId]/route.ts
 // Resume / check an attempt.
-// - IN_PROGRESS + within deadline -> return paper + saved answers + remaining time
-// - IN_PROGRESS + past deadline   -> auto-grade & return result (server-enforced timer)
-// - SUBMITTED                     -> return result summary
+// - IN_PROGRESS -> advance the pausable clock, return paper + saved answers + remaining time
+//   (the clock only deducted time between confirmed pings, so time spent logged out is NOT lost)
+// - Clock ran out / exam window closed while away -> auto-grade & return result
+// - SUBMITTED   -> return result summary (hidden when the exam keeps results private)
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { requireStudent, parsePaper, finalizeAttempt, SUBMIT_GRACE_MS } from "@/lib/cbt";
+import { requireStudent, parsePaper, tickAttempt } from "@/lib/cbt";
 
 export async function GET(
   request: Request,
@@ -22,31 +23,34 @@ export async function GET(
 
     const attempt = await db.cbtAttempt.findFirst({
       where: { id: attemptId, tenantId: student.tenantId, studentId: student.id },
-      include: { answers: true, exam: { select: { id: true, title: true, subject: true, durationMinutes: true } } },
+      include: {
+        answers: true,
+        exam: { select: { id: true, title: true, subject: true, durationMinutes: true, endsAt: true, showResultToStudent: true } },
+      },
     });
     if (!attempt) {
       return NextResponse.json({ success: false, message: "Attempt not found" }, { status: 404 });
     }
 
-    const now = new Date();
+    // Advance the pausable clock (deducts the gap since the last confirmed ping,
+    // auto-submits when time is up or the exam window has closed).
+    const tick = await tickAttempt(attempt, attempt.exam.endsAt);
 
-    // Expired while in progress -> auto-grade & close
-    if (attempt.status === "IN_PROGRESS" && now > new Date(attempt.deadlineAt.getTime() + SUBMIT_GRACE_MS)) {
-      const result = await finalizeAttempt(attempt.id, student.tenantId, true);
-      if (!result.ok) {
-        return NextResponse.json({ success: false, message: result.message }, { status: 500 });
-      }
+    if (tick.expired) {
       return NextResponse.json({
         success: true,
         data: {
           state: "submitted",
           autoSubmitted: true,
-          result: { score: result.score, totalMarks: result.totalMarks, percentage: result.percentage },
+          result: attempt.exam.showResultToStudent
+            ? { score: tick.score, totalMarks: tick.totalMarks, percentage: tick.percentage }
+            : null,
+          resultHidden: !attempt.exam.showResultToStudent,
         },
       });
     }
 
-    if (attempt.status === "IN_PROGRESS") {
+    if (tick.status === "IN_PROGRESS") {
       const savedAnswers: Record<string, number> = {};
       for (const a of attempt.answers) savedAnswers[a.questionId] = a.selectedIndex;
 
@@ -56,23 +60,25 @@ export async function GET(
           state: "in_progress",
           attemptId: attempt.id,
           attemptNo: attempt.attemptNo,
-          deadlineAt: attempt.deadlineAt,
-          remainingSeconds: Math.max(0, Math.floor((attempt.deadlineAt.getTime() - now.getTime()) / 1000)),
+          remainingSeconds: tick.remainingSeconds,
           paper: parsePaper(attempt.paper), // safe: no answers included
           savedAnswers,
+          showResultToStudent: attempt.exam.showResultToStudent,
           exam: attempt.exam,
         },
       });
     }
 
-    // SUBMITTED -> result summary
+    // SUBMITTED -> result summary (score withheld unless the exam shows results)
+    const showResult = attempt.exam.showResultToStudent;
     const percentage = attempt.totalMarks > 0 ? Math.round((attempt.score / attempt.totalMarks) * 1000) / 10 : 0;
     return NextResponse.json({
       success: true,
       data: {
         state: "submitted",
         autoSubmitted: attempt.autoSubmitted,
-        result: { score: attempt.score, totalMarks: attempt.totalMarks, percentage },
+        result: showResult ? { score: attempt.score, totalMarks: attempt.totalMarks, percentage } : null,
+        resultHidden: !showResult,
         exam: attempt.exam,
       },
     });

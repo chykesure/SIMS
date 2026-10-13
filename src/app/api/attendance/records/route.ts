@@ -17,21 +17,26 @@ export async function POST(request: Request) {
     if (!user || !isStaffRole(user.role)) return jsonError("Access denied", 403);
 
     const body = await request.json();
-    const { sessionId, marks } = body as { sessionId?: string; marks?: { studentId: string; studentName?: string; status: string }[] };
+    // `clear` — studentIds whose existing marks should be REMOVED (deselect)
+    const { sessionId, marks, clear } = body as {
+      sessionId?: string;
+      marks?: { studentId: string; studentName?: string; status: string }[];
+      clear?: string[];
+    };
 
     if (!sessionId) return jsonError("sessionId is required");
-    if (!Array.isArray(marks) || marks.length === 0) return jsonError("marks array is required");
 
     const session = await db.attendanceSession.findFirst({ where: { id: sessionId, tenantId } });
     if (!session) return jsonError("Session not found", 404);
     if (session.status !== "ACTIVE") return jsonError("This register is closed — reopen it to edit marks", 409);
 
-    const cleaned = marks.filter((m) => m?.studentId && VALID.includes(m.status as typeof VALID[number]));
-    if (cleaned.length === 0) return jsonError("No valid marks supplied");
+    const cleaned = Array.isArray(marks) ? marks.filter((m) => m?.studentId && VALID.includes(m.status as typeof VALID[number])) : [];
+    const clearIds = Array.isArray(clear) ? clear.filter((x): x is string => typeof x === "string" && !!x) : [];
+    if (cleaned.length === 0 && clearIds.length === 0) return jsonError("No valid marks supplied");
 
     const now = new Date();
-    await db.$transaction(
-      cleaned.map((m) =>
+    await db.$transaction([
+      ...cleaned.map((m) =>
         db.attendanceRecord.upsert({
           where: { sessionId_studentId: { sessionId, studentId: m.studentId } },
           create: {
@@ -50,10 +55,16 @@ export async function POST(request: Request) {
             markedAt: now,
           },
         })
-      )
-    );
+      ),
+      ...(clearIds.length > 0
+        ? [db.attendanceRecord.deleteMany({ where: { sessionId, studentId: { in: clearIds } } })]
+        : []),
+    ]);
 
-    return NextResponse.json({ success: true, data: { saved: cleaned.length }, message: `Saved ${cleaned.length} attendance mark(s)` });
+    const parts: string[] = [];
+    if (cleaned.length > 0) parts.push(`Saved ${cleaned.length} mark(s)`);
+    if (clearIds.length > 0) parts.push(`cleared ${clearIds.length} mark(s)`);
+    return NextResponse.json({ success: true, data: { saved: cleaned.length, cleared: clearIds.length }, message: parts.join(", ") });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Unknown error occurred";
     return NextResponse.json({ success: false, message: `Failed to save marks: ${message}` }, { status: 500 });

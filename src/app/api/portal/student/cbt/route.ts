@@ -1,5 +1,6 @@
 // src/app/api/portal/student/cbt/route.ts
 // Student portal — CBT overview: available / upcoming / completed exams for the student's class
+// Scores are only included when the exam's showResultToStudent setting is ON.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -31,10 +32,14 @@ export async function GET(request: Request) {
     const shaped = exams.map((exam) => {
       const submitted = exam.attempts.filter((a) => a.status === "SUBMITTED");
       const inProgress = exam.attempts.find((a) => a.status === "IN_PROGRESS");
-      const best = submitted.reduce<number | null>((best, a) => {
-        const pct = a.totalMarks > 0 ? (a.score / a.totalMarks) * 100 : 0;
-        return best === null || pct > best ? pct : best;
-      }, null);
+
+      // Result visibility is controlled per exam by staff (showResultToStudent)
+      const best = exam.showResultToStudent
+        ? submitted.reduce<number | null>((best, a) => {
+            const pct = a.totalMarks > 0 ? (a.score / a.totalMarks) * 100 : 0;
+            return best === null || pct > best ? pct : best;
+          }, null)
+        : null;
 
       let window: "upcoming" | "open" | "closed";
       if (now < exam.startsAt) window = "upcoming";
@@ -57,12 +62,13 @@ export async function GET(request: Request) {
         hasInProgress: !!inProgress,
         inProgressAttemptId: inProgress?.id ?? null,
         startedAt: inProgress?.startedAt ?? null,
-        deadlineAt: inProgress?.deadlineAt ?? null,
+        remainingSeconds: inProgress ? Math.max(0, inProgress.remainingSeconds) : null,
         window,
         startsAt: exam.startsAt,
         endsAt: exam.endsAt,
+        submitted: submitted.length > 0,
         bestPercentage: best,
-        lastScore: submitted.length
+        lastScore: exam.showResultToStudent && submitted.length
           ? { score: submitted[0].score, totalMarks: submitted[0].totalMarks }
           : null,
       };

@@ -54,7 +54,7 @@ export async function POST(request: Request) {
     if (!user || !isStaffRole(user.role)) return jsonError("Access denied", 403);
 
     const body = await request.json();
-    const { subject, class: klass, type, text, options, correctIndex, marks, explanation } = body;
+    const { subject, class: klass, type, text, options, correctIndex, marks, explanation, image } = body;
 
     if (!subject?.trim()) return jsonError("Subject is required");
     if (!text?.trim()) return jsonError("Question text is required");
@@ -82,6 +82,7 @@ export async function POST(request: Request) {
         correctIndex: idx,
         marks: Math.max(1, Math.min(100, Number(marks) || 1)),
         explanation: (explanation || "").trim(),
+        image: typeof image === "string" ? image.trim() : "",
         createdBy: userId,
       },
     });

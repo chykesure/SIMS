@@ -205,7 +205,7 @@ export function StudentAssignments() {
       </div>
 
       {/* Class materials shared from the admin Classroom module */}
-      <ClassroomMaterials />
+      <ClassroomMaterials alwaysShow />
 
       {/* Stats */}
       {!loading && (

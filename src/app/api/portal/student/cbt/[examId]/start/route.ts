@@ -1,11 +1,13 @@
 // src/app/api/portal/student/cbt/[examId]/start/route.ts
 // Student starts (or resumes) a CBT attempt.
 // Builds the per-student paper: shuffle -> slice -> optional option shuffle.
-// Server-enforced deadline. Correct answers NEVER leave the server.
+// Pausable clock: the attempt starts with remainingSeconds = exam duration and the
+// server only deducts time between confirmed pings — logging out or losing the
+// network pauses the timer. Correct answers NEVER leave the server.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { requireStudent, buildPaper, jsonError } from "@/lib/cbt";
+import { requireStudent, buildPaper, jsonError, tickAttempt } from "@/lib/cbt";
 
 export async function POST(
   request: Request,
@@ -27,7 +29,7 @@ export async function POST(
           orderBy: { order: "asc" },
           include: {
             question: {
-              select: { id: true, text: true, type: true, options: true, correctIndex: true, marks: true },
+              select: { id: true, text: true, type: true, options: true, correctIndex: true, marks: true, image: true },
             },
           },
         },
@@ -38,15 +40,16 @@ export async function POST(
     if (now < exam.startsAt) return jsonError("This exam has not started yet", 403);
     if (now > exam.endsAt) return jsonError("This exam window has closed", 403);
 
-    // Resume if there is an in-progress attempt
+    // Resume if there is an in-progress attempt — advance the pausable clock first
     const inProgress = await db.cbtAttempt.findFirst({
       where: { tenantId: student.tenantId, examId, studentId: student.id, status: "IN_PROGRESS" },
     });
 
     if (inProgress) {
-      const expired = now > inProgress.deadlineAt;
-      if (expired) {
-        // Grade & close it out now (server-enforced deadline)
+      // Deducts the offline gap since the last confirmed ping; if the clock ran out
+      // or the exam window closed while away, the attempt is auto-submitted here.
+      const tick = await tickAttempt(inProgress, exam.endsAt, now);
+      if (tick.expired) {
         return NextResponse.json({
           success: true,
           data: { expired: true, attemptId: inProgress.id, message: "Time is up — this attempt was auto-submitted." },
@@ -54,7 +57,12 @@ export async function POST(
       }
       return NextResponse.json({
         success: true,
-        data: { resumed: true, attemptId: inProgress.id, deadlineAt: inProgress.deadlineAt },
+        data: {
+          resumed: true,
+          attemptId: inProgress.id,
+          remainingSeconds: tick.remainingSeconds,
+          showResultToStudent: exam.showResultToStudent,
+        },
       });
     }
 
@@ -74,7 +82,7 @@ export async function POST(
     if (paper.length === 0) return jsonError("This exam has no questions yet", 409);
 
     const totalMarks = paper.reduce((s, p) => s + p.marks, 0);
-    const deadlineAt = new Date(now.getTime() + exam.durationMinutes * 60 * 1000);
+    const remainingSeconds = exam.durationMinutes * 60;
 
     const attempt = await db.cbtAttempt.create({
       data: {
@@ -86,7 +94,8 @@ export async function POST(
         paper: paper as unknown as import("@prisma/client").Prisma.InputJsonValue,
         answerKey: answerKey as unknown as import("@prisma/client").Prisma.InputJsonValue,
         startedAt: now,
-        deadlineAt,
+        lastActiveAt: now,
+        remainingSeconds,
         totalMarks,
       },
     });
@@ -96,9 +105,9 @@ export async function POST(
       data: {
         attemptId: attempt.id,
         attemptNo: attempt.attemptNo,
-        deadlineAt,
-        remainingSeconds: Math.floor((deadlineAt.getTime() - now.getTime()) / 1000),
+        remainingSeconds,
         paper, // safe: no correct answers included
+        showResultToStudent: exam.showResultToStudent,
         exam: {
           id: exam.id, title: exam.title, subject: exam.subject,
           durationMinutes: exam.durationMinutes,

@@ -46,6 +46,7 @@ export async function GET(
         exam: {
           id: exam.id, title: exam.title, subject: exam.subject, class: exam.class,
           session: exam.session, term: exam.term, status: exam.status,
+          assessmentType: exam.assessmentType,
           durationMinutes: exam.durationMinutes, attemptsAllowed: exam.attemptsAllowed,
           questionCount: exam.questionCount, questionPool: exam._count.questions,
           startsAt: exam.startsAt, endsAt: exam.endsAt,

@@ -5,6 +5,37 @@ function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
 }
 
+function getUserId(request: Request): string {
+  return request.headers.get("x-user-id") || "";
+}
+
+// Only the creator of an assignment or an Admin may update/delete it
+async function assertOwnership(
+  request: Request,
+  tenantId: string,
+  createdBy: string
+): Promise<{ ok: boolean; status: number; message: string }> {
+  const userId = getUserId(request);
+  if (!userId) return { ok: false, status: 403, message: "Access denied" };
+
+  const user = await db.user.findFirst({ where: { id: userId, tenantId } });
+  if (!user) return { ok: false, status: 403, message: "Access denied" };
+
+  const role = (user.role || "").toUpperCase();
+  if (role === "ADMIN") return { ok: true, status: 200, message: "" };
+
+  // createdBy may hold the Teacher id (teachers) or the User id (admins)
+  if (createdBy && (createdBy === user.id || (user.teacherId && createdBy === user.teacherId))) {
+    return { ok: true, status: 200, message: "" };
+  }
+
+  return {
+    ok: false,
+    status: 403,
+    message: "Only the teacher who created this assignment or an Admin can modify it",
+  };
+}
+
 // GET /api/classrooms/assignments?classroomId= — List assignments for a classroom
 // Includes _count of submissions, supports ?status= filter
 export async function GET(request: Request) {
@@ -158,6 +189,12 @@ export async function PUT(request: Request) {
       );
     }
 
+    // Ownership guard — creator or Admin only
+    const guard = await assertOwnership(request, tenantId, existing.createdBy);
+    if (!guard.ok) {
+      return NextResponse.json({ success: false, message: guard.message }, { status: guard.status });
+    }
+
     const assignment = await db.assignment.update({
       where: { id },
       data: {
@@ -208,6 +245,12 @@ export async function DELETE(request: Request) {
         { success: false, message: "Assignment not found" },
         { status: 404 }
       );
+    }
+
+    // Ownership guard — creator or Admin only
+    const guard = await assertOwnership(request, tenantId, existing.createdBy);
+    if (!guard.ok) {
+      return NextResponse.json({ success: false, message: guard.message }, { status: guard.status });
     }
 
     // Delete submissions first
