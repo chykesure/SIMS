@@ -70,7 +70,8 @@ interface ParsedQuestion {
 }
 
 // Minimal CSV parser — supports quoted fields and escaped quotes ("")
-function parseCsv(text: string): string[][] {
+// Minimal CSV parser — supports quoted fields and escaped quotes ("")
+function parseCsv(text: string, delim: string): string[][] {
   const rows: string[][] = [];
   let cur: string[] = [];
   let field = "";
@@ -83,13 +84,33 @@ function parseCsv(text: string): string[][] {
         else inQuotes = false;
       } else field += ch;
     } else if (ch === '"') inQuotes = true;
-    else if (ch === ',') { cur.push(field); field = ''; }
+    else if (ch === delim) { cur.push(field); field = ''; }
     else if (ch === '\n') { cur.push(field); rows.push(cur); cur = []; field = ''; }
     else if (ch === '\r') { /* skip */ }
     else field += ch;
   }
   if (field.length > 0 || cur.length > 0) { cur.push(field); rows.push(cur); }
   return rows.filter((r) => r.some((c) => c.trim().length > 0));
+}
+
+// Detect the real separator of pasted/uploaded text: tab, semicolon or comma.
+// Excel in some locales saves CSV with ";", and copying rows out of Excel/Sheets gives tabs.
+function detectDelimiter(text: string): string {
+  const candidates = ["\t", ";", ","];
+  const lines = text.split("\n").filter((l) => l.trim()).slice(0, 20);
+  if (lines.length === 0) return ",";
+  const counts = candidates.map((d) =>
+    lines.reduce((acc, line) => {
+      let inQ = false, n = 0;
+      for (const ch of line) {
+        if (ch === '"') inQ = !inQ;
+        else if (ch === d && !inQ) n++;
+      }
+      return acc + n;
+    }, 0)
+  );
+  const best = Math.max(...counts);
+  return best === 0 ? "," : candidates[counts.indexOf(best)];
 }
 
 function parseType(raw: string): "MCQ" | "TRUE_FALSE" {
@@ -108,35 +129,74 @@ function parseCorrect(raw: string, type: "MCQ" | "TRUE_FALSE"): number {
   return -1;
 }
 
+// Does this cell look like a type token? Used to detect rows that omit the
+// type column entirely: question,A,B,C,D,correct,marks
+function looksLikeTypeToken(raw: string): boolean {
+  const t = (raw || "").trim().toUpperCase().replace(/[\s_/-]/g, "");
+  return ["MCQ", "TF", "TRUEFALSE", "BOOLEAN", "MULTIPLECHOICE", "MC", "TYPE"].includes(t);
+}
+
+const TF_ANSWERS_TRUE = ["TRUE", "T"];
+const TF_ANSWERS_ANY = ["TRUE", "FALSE", "T", "F"];
+
 function parseQuestions(raw: string): { questions: ParsedQuestion[]; errors: string[] } {
   const questions: ParsedQuestion[] = [];
   const errors: string[] = [];
   if (!raw.trim()) return { questions, errors };
 
-  const rows = parseCsv(raw);
+  const cleaned = raw.replace(/^\uFEFF/, ""); // strip Excel BOM
+  const delim = detectDelimiter(cleaned);
+  const delimName = delim === "\t" ? "Tab" : delim === ";" ? ";" : ",";
+  const rows = parseCsv(cleaned, delim);
+
   rows.forEach((cols, i) => {
     const row = i + 1;
-    // Skip a header row
-    if (i === 0 && cols[0]?.trim().toLowerCase() === "question") return;
+    // Skip a header row (only when the first cell is a header word — a real
+    // data row may legitimately have MCQ/TF in column 2)
+    const first = (cols[0] || "").trim().toLowerCase();
+    if (i === 0 && (first === "question" || first === "question text" || first === "text")) return;
 
     const text = (cols[0] || "").trim();
     if (!text) { errors.push(`Row ${row}: empty question`); return; }
 
-    const type = parseType(cols[1] || "MCQ");
-    let options: string[];
-    let correctIndex: number;
+    // Type column is optional. With it: question,type,A,B,C,D,correct,marks.
+    // Without it: question,A,B,C,D,correct,marks (type defaults to MCQ).
+    const hasType = looksLikeTypeToken(cols[1] || "");
+    const type = hasType ? parseType(cols[1]) : "MCQ";
+    const off = hasType ? 0 : -1;
+    const marks = Math.max(1, Math.min(100, parseInt((cols[7 + off] || "1").trim(), 10) || 1));
 
     if (type === "TRUE_FALSE") {
-      options = [...TRUE_FALSE_OPTIONS];
-      correctIndex = parseCorrect(cols[6] || "True", type); // correct col: True/False/A/B
-    } else {
-      options = [cols[2], cols[3], cols[4], cols[5]].map((c) => (c || "").trim()).filter(Boolean);
-      correctIndex = parseCorrect(cols[6] || "", type);
-      if (options.length < 2) { errors.push(`Row ${row}: needs at least 2 options`); return; }
-      if (correctIndex < 0 || correctIndex >= options.length) { errors.push(`Row ${row}: correct option must be A-${String.fromCharCode(64 + options.length)}`); return; }
+      const options = [...TRUE_FALSE_OPTIONS];
+      // correct cell first; fall back to scanning the row (handles short rows like: text,TF,False)
+      const tfCell = [cols[6 + off], ...cols.slice(1)]
+        .map((c) => (c || "").trim().toUpperCase())
+        .find((c) => [...TF_ANSWERS_ANY, "A", "B"].includes(c));
+      const correctIndex = tfCell === "FALSE" || tfCell === "F" || tfCell === "B" ? 1 : 0;
+      questions.push({ text, type, options, correctIndex, marks, explanation: "" });
+      return;
     }
 
-    const marks = Math.max(1, Math.min(100, parseInt((cols[7] || "1").trim(), 10) || 1));
+    const options = [cols[2 + off], cols[3 + off], cols[4 + off], cols[5 + off]].map((c) => (c || "").trim()).filter(Boolean);
+    const correctIndex = parseCorrect(cols[6 + off] || "", type);
+
+    // No type column and every extra cell is True/False → TRUE_FALSE row
+    // (e.g. "The sun is a star.,True,False,False")
+    if (!hasType) {
+      const rest = cols.slice(1).map((c) => (c || "").trim().toUpperCase()).filter(Boolean);
+      if (rest.length > 0 && rest.every((c) => TF_ANSWERS_ANY.includes(c))) {
+        const ans = rest[rest.length - 1];
+        questions.push({ text, type: "TRUE_FALSE", options: [...TRUE_FALSE_OPTIONS], correctIndex: TF_ANSWERS_TRUE.includes(ans) ? 0 : 1, marks, explanation: "" });
+        return;
+      }
+    }
+
+    if (options.length < 2) {
+      errors.push(`Row ${row}: needs at least 2 options (found ${cols.length} column(s) with "${delimName}" separator — expected: question,type,A,B,C,D,correct,marks)`);
+      return;
+    }
+    if (correctIndex < 0 || correctIndex >= options.length) { errors.push(`Row ${row}: correct option must be A-${String.fromCharCode(64 + options.length)}`); return; }
+
     questions.push({ text, type, options, correctIndex, marks, explanation: "" });
   });
 
@@ -146,7 +206,7 @@ function parseQuestions(raw: string): { questions: ParsedQuestion[]; errors: str
 const TEMPLATE_CSV = `question,type,A,B,C,D,correct,marks
 "What is 2 + 2?",MCQ,3,4,5,6,B,1
 "The sun is a star.",TF,,,,,True,1
-"Which are primary colours?",MCQ,Red,Blue,Green,Gold,ABC,2
+"Which of these is a primary colour?",MCQ,Red,Orange,Purple,Green,A,2
 `;
 
 export function QuestionsTab({ subjects, classes }: { subjects: string[]; classes: string[] }) {
@@ -737,7 +797,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                 placeholder={'What is 2 + 2?,MCQ,3,4,5,6,B,1\nThe sun is a star.,TF,,,,,True,1'}
               />
               <p className="text-xs text-muted-foreground">
-                Type: MCQ or TF. Correct: A/B/C/D (or True/False for TF). Marks optional, default 1. Use quotes around text that contains commas.
+                Columns: question, type (MCQ/TF), options A–D, correct (A/B/C/D or True/False), marks (default 1). The type column is optional — question,A,B,C,D,correct also works, and True/False-only rows import as TF. Separators comma, semicolon and Tab are auto-detected. Quote any text containing the separator.
               </p>
             </div>
 

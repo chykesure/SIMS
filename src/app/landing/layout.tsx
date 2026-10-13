@@ -18,7 +18,7 @@ export const metadata: Metadata = {
   ],
   authors: [{ name: "ChykeTech" }],
   icons: {
-    icon: "/logo.svg",
+    icon: "/chyksys_icon.png",
   },
   openGraph: {
     title: "Chyksys Everything Your School Needs. One Simple Platform.",
