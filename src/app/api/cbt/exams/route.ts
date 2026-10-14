@@ -12,9 +12,14 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getTenantId, getUserId, isStaffRole, jsonError, resolveAssessmentTarget, loadAssessmentSettings } from "@/lib/cbt";
 
-console.log(">>> [CBT-PROOF] exams/route.ts — A18 loaded <<<");
+console.log(">>> [CBT-PROOF] exams/route.ts — A26 loaded <<<");
 
-const DROP = "A18";
+const DROP = "A26";
+
+/** Case/spacing-insensitive subject key so "Digital Technology " matches "digital technology" */
+function normSubject(s: string): string {
+  return (s || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
 
 /** Stamp every response with the drop version so stale builds are visible */
 function tag(res: Response): Response {
@@ -69,6 +74,34 @@ export async function GET(request: Request) {
         _count: { select: { questions: true, attempts: true } },
       },
     });
+
+    // A26 — subject scoping: TEACHER accounts only see exams for the subjects
+    // they teach (Teacher.subject, comma-separated). Admin / principal / staff
+    // roles keep the full list. Matching is case/spacing-insensitive.
+    let filterNote = "";
+    const userId = getUserId(request);
+    const requester = userId
+      ? await db.user.findFirst({ where: { id: userId, tenantId }, select: { role: true, teacherId: true } })
+      : null;
+    if (requester && (requester.role || "").toUpperCase() === "TEACHER") {
+      const teacher = requester.teacherId
+        ? await db.teacher.findFirst({ where: { id: requester.teacherId, tenantId }, select: { subject: true } })
+        : null;
+      const mySubjects = (teacher?.subject || "")
+        .split(/[,;\n]+/)
+        .map((s) => normSubject(s))
+        .filter(Boolean);
+      if (mySubjects.length > 0) {
+        const mine = new Set(mySubjects);
+        const scoped = exams.filter((e) => mine.has(normSubject(e.subject)));
+        if (scoped.length !== exams.length) {
+          filterNote = `Showing only exams for your subjects: ${mySubjects.join(", ")}`;
+        }
+        return tag(NextResponse.json({ success: true, data: scoped, filterNote, scopedSubjects: mySubjects }));
+      }
+      filterNote = "No subjects are set on your teacher profile — ask the admin to add the subjects you teach (Teachers → Edit → Subject).";
+      return tag(NextResponse.json({ success: true, data: [], filterNote, scopedSubjects: [] }));
+    }
 
     return tag(NextResponse.json({ success: true, data: exams }));
   } catch (error: unknown) {

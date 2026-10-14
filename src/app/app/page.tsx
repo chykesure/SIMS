@@ -234,6 +234,8 @@ function AdminPortalContent() {
       return <FinanceView />;
     case "cbt":
       return <CbtView />;
+    case "admin-ai-assistant":
+      return <TeacherAiAssistant />;
     case "attendance":
       return <AttendanceView />;
     case "budgets":

@@ -63,6 +63,7 @@ export type PageView =
   | "teacher-add-student"
   | "teacher-students"
   | "teacher-ai-assistant"
+  | "admin-ai-assistant"
   | "teacher-subjects"
   | "teacher-profile"
   | "teacher-results"
@@ -91,7 +92,7 @@ const VALID_PAGES = new Set<string>([
   "teacher-announcements", "parent-dashboard", "parent-results",
   "parent-fees", "parent-announcements", "admission-list", "exam-score-entry",
   "teacher-announcements", "teacher-add-student", "teacher-students",
-  "teacher-subjects", "teacher-ai-assistant", "teacher-profile", "teacher-results",
+  "teacher-subjects", "teacher-ai-assistant", "admin-ai-assistant", "teacher-profile", "teacher-results",
   "teacher-broadsheet",
   "billing", "payment-blocked",
   "parent-dashboard", "parent-results",

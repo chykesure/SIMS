@@ -87,6 +87,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: "CBT & Exams", page: "cbt", icon: MonitorPlay },
       { label: "Results", page: "results", icon: Award },
       { label: "Grading", page: "grading", icon: BarChart3 },
+      { label: "AI Assistant", page: "admin-ai-assistant", icon: Sparkles },
     ],
   },
   {

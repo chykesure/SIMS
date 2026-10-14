@@ -520,7 +520,13 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
     if (!genSubject) { toast.error("Select a subject"); return; }
     if (!genTopic.trim()) { toast.error("Enter a topic"); return; }
     setGenerating(true);
-    setGenStatus("Contacting AI...");
+    const n = parseInt(genCount, 10) || 10;
+    const batches = Math.max(1, Math.ceil(n / 10));
+    setGenStatus(
+      n > 10
+        ? `Contacting AI — ${n} questions in ${batches} batch(es), this can take up to a minute...`
+        : "Contacting AI..."
+    );
     setGenResults([]);
     try {
       const res = await fetch("/api/cbt/questions/generate", {
@@ -583,7 +589,8 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       toast.success(json.message || "Questions added to the bank");
       setGenOpen(false);
       setGenResults([]);
-      setGenTopic("");
+      // Topic list is kept on purpose — teachers generate batch after batch
+      // from the same syllabus topic list (the AI avoids existing questions).
       loadQuestions({ subject: fSubject, class: fClass, type: fType, search });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Import failed");
@@ -917,7 +924,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
           <DialogHeader>
             <DialogTitle>Generate Practice Questions (AI)</DialogTitle>
             <DialogDescription>
-              AI writes original JAMB/WAEC-style MCQs — nothing is copied from real past papers. Review before saving: you tick exactly what gets imported.
+              AI writes original JAMB/WAEC-style MCQs — nothing is copied from real past papers. It sees the questions already in your bank and skips repeats, so you can run batch after batch on the same topic list. Review before saving: you tick exactly what gets imported.
             </DialogDescription>
           </DialogHeader>
 
@@ -945,12 +952,16 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
             </div>
 
             <div className="space-y-1.5">
-              <Label>Topic *</Label>
-              <Input
+              <Label>Topic(s) *</Label>
+              <Textarea
                 value={genTopic}
                 onChange={(e) => setGenTopic(e.target.value)}
-                placeholder="e.g. Quadratic equations, Photosynthesis, Tenses"
+                rows={3}
+                placeholder={"One topic per line, or comma-separated. e.g.\nQuadratic equations\nWord problems\nFactorisation"}
               />
+              <p className="text-xs text-muted-foreground">
+                Multiple topics are spread across the batch automatically. Reusing the same topic list for the next batch is fine — the AI is shown your existing bank questions and writes NEW ones (duplicates are dropped automatically).
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -970,7 +981,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                 <Select value={genCount} onValueChange={setGenCount}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {["5", "10", "15", "20"].map((n) => <SelectItem key={n} value={n}>{n} questions</SelectItem>)}
+                    {["5", "10", "15", "20", "30", "40", "50", "60", "70"].map((n) => <SelectItem key={n} value={n}>{n} questions</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>

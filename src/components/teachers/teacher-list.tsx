@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useAppStore } from "@/store/index";
 import { toast } from "sonner";
-import { Plus, Search, Pencil, Trash2, GraduationCap, Loader2, Save } from "lucide-react";
+import { Plus, Search, Pencil, Trash2, GraduationCap, Loader2, Save, ChevronDown } from "lucide-react";
 
 import { CredentialsDialog } from "@/components/ui/credentials-dialog";
 
@@ -15,6 +15,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Table,
   TableBody,
@@ -63,6 +65,82 @@ interface Teacher {
   imageUrl: string;
 }
 
+// A26 — multi-select dropdown for the subjects a teacher takes.
+// Selection is stored comma-joined in Teacher.subject (e.g. "Digital Technology, English")
+// — no schema change — and the CBT exam filter reads exactly this format.
+function SubjectMultiSelect({
+  value,
+  onChange,
+  options,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: string[];
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = value.split(",").map((s) => s.trim()).filter(Boolean);
+
+  const toggle = (name: string) => {
+    const exists = selected.some((s) => s.toLowerCase() === name.toLowerCase());
+    const next = exists
+      ? selected.filter((s) => s.toLowerCase() !== name.toLowerCase())
+      : [...selected, name];
+    onChange(next.join(", "));
+  };
+
+  const inOptions = (s: string) => options.some((o) => o.toLowerCase() === s.toLowerCase());
+  // Values saved on the teacher but missing from the Subjects list (e.g. typed
+  // manually before this update) stay visible and toggleable.
+  const extras = selected.filter((s) => !inOptions(s));
+  const list = [...options, ...extras];
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          className="h-10 w-full justify-between px-3 text-left font-normal"
+          title={selected.length > 0 ? selected.join(", ") : "Select subjects"}
+        >
+          <span className="truncate">
+            {selected.length > 0 ? selected.join(", ") : <span className="text-muted-foreground">Select subjects…</span>}
+          </span>
+          <ChevronDown className="ml-2 size-4 shrink-0 text-muted-foreground" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-[320px] p-2" align="start">
+        {list.length === 0 ? (
+          <p className="px-2 py-3 text-sm text-muted-foreground">
+            No subjects found — add subjects first (Academics → Subjects).
+          </p>
+        ) : (
+          <div className="max-h-56 space-y-0.5 overflow-y-auto">
+            {list.map((name) => {
+              const checked = selected.some((s) => s.toLowerCase() === name.toLowerCase());
+              return (
+                <label
+                  key={name}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm hover:bg-muted"
+                >
+                  <Checkbox checked={checked} onCheckedChange={() => toggle(name)} />
+                  <span className="truncate">{name}</span>
+                  {!inOptions(name) && (
+                    <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">custom</span>
+                  )}
+                </label>
+              );
+            })}
+          </div>
+        )}
+        <p className="mt-1 border-t px-2 pt-2 text-xs text-muted-foreground">
+          Tick every subject this teacher takes — it controls which exams they see.
+        </p>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 // Skeleton row for loading state
 function TableSkeleton({ rows = 5 }: { rows?: number }) {
   return (
@@ -88,6 +166,7 @@ interface TeacherFormProps {
   setFullname: (v: string) => void;
   subject: string;
   setSubject: (v: string) => void;
+  subjectOptions: string[];
   gender: string;
   setGender: (v: string) => void;
   phone: string;
@@ -107,6 +186,7 @@ function TeacherForm({
   setFullname,
   subject,
   setSubject,
+  subjectOptions,
   gender,
   setGender,
   phone,
@@ -136,13 +216,9 @@ function TeacherForm({
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="teacher-subject">Subject</Label>
-          <Input
-            id="teacher-subject"
-            placeholder="e.g. Mathematics"
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-          />
+          <Label>Subjects</Label>
+          <SubjectMultiSelect value={subject} onChange={setSubject} options={subjectOptions} />
+          <p className="text-xs text-muted-foreground">Tick all the subjects this teacher takes.</p>
         </div>
       </div>
 
@@ -272,6 +348,21 @@ export default function TeacherListView() {
   const [credLoginId, setCredLoginId] = useState("");
   const [credPassword, setCredPassword] = useState("");
   const [credUserName, setCredUserName] = useState("");
+
+  // A26 — school subjects for the teacher-subjects multi-select dropdown
+  const [subjectOptions, setSubjectOptions] = useState<string[]>([]);
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await fetch("/api/subjects");
+        const json = await res.json();
+        const list = (json?.data ?? json ?? []) as { name: string }[];
+        setSubjectOptions(list.map((s) => s.name).filter(Boolean));
+      } catch {
+        // dropdown stays empty — saved subjects still render as "custom" ticks
+      }
+    })();
+  }, []);
 
   // Fetch teachers
   const fetchTeachers = useCallback(async () => {
@@ -737,6 +828,7 @@ export default function TeacherListView() {
               setFullname={setAddFullname}
               subject={addSubject}
               setSubject={setAddSubject}
+              subjectOptions={subjectOptions}
               gender={addGender}
               setGender={setAddGender}
               phone={addPhone}
@@ -795,6 +887,7 @@ export default function TeacherListView() {
               setFullname={setEditFullname}
               subject={editSubject}
               setSubject={setEditSubject}
+              subjectOptions={subjectOptions}
               gender={editGender}
               setGender={setEditGender}
               phone={editPhone}

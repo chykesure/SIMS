@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { NextResponse } from "next/server";
 import { pickGroqModel, pickOpenAIModel, pickGeminiModel } from "@/lib/ai-models";
+import { isStaffRole } from "@/lib/cbt";
 
 function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
@@ -319,20 +320,21 @@ export async function POST(request: Request) {
       });
     }
 
-    // Get teacherId from user
+    // Resolve the usage bucket: real Teacher id when available, otherwise the
+    // user id — so ADMIN / PRINCIPAL accounts can use the AI assistant too.
     const user = await db.user.findUnique({
       where: { id: userId },
-      select: { teacherId: true },
+      select: { teacherId: true, role: true },
     });
 
-    if (!user?.teacherId) {
-      return new Response(JSON.stringify({ error: "Teacher not found" }), {
-        status: 404,
+    if (!user || !isStaffRole(user.role)) {
+      return new Response(JSON.stringify({ error: "Access denied" }), {
+        status: 403,
         headers: { "Content-Type": "application/json" },
       });
     }
 
-    const teacherId = user.teacherId;
+    const teacherId = user.teacherId || userId;
 
     // Check daily limit
     const todayUsage = await getTodayUsage(tenantId, teacherId);
@@ -597,14 +599,14 @@ export async function PATCH(request: Request) {
       select: { teacherId: true },
     });
 
-    if (!user?.teacherId) {
-      return NextResponse.json({ error: "Teacher not found" }, { status: 404 });
+    if (!user) {
+      return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
 
     await db.teacherActivity.create({
       data: {
         tenantId,
-        teacherId: user.teacherId,
+        teacherId: user.teacherId || userId,
         action,
         points: points || 0,
         details: details || "",
