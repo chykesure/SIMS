@@ -37,12 +37,25 @@ export async function POST(
     }
 
     const body = await request.json();
-    const { questionId, selectedIndex } = body;
+    const { questionId, selectedIndex, answerText } = body;
     if (!questionId) return NextResponse.json({ success: false, message: "questionId is required" }, { status: 400 });
 
     const paper = parsePaper(attempt.paper);
     const item = paper.find((p) => p.id === questionId);
     if (!item) return NextResponse.json({ success: false, message: "Question is not part of this attempt" }, { status: 400 });
+
+        const isTheory = (item.type || "").toUpperCase() === "THEORY";
+
+    if (isTheory) {
+      // A28 — theory answer: typed text, kept verbatim for the teacher to grade
+      const text = typeof answerText === "string" ? answerText.slice(0, 5000) : "";
+      await db.cbtAnswer.upsert({
+        where: { attemptId_questionId: { attemptId, questionId } },
+        create: { tenantId: student.tenantId, attemptId, questionId, selectedIndex: -1, answerText: text, answeredAt: now },
+        update: { answerText: text, answeredAt: now },
+      });
+      return NextResponse.json({ success: true, data: { saved: true, remainingSeconds: tick.remainingSeconds } });
+    }
 
     const idx = Number(selectedIndex);
     if (!Number.isInteger(idx) || idx < -1 || idx >= item.options.length) {

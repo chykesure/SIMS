@@ -53,7 +53,7 @@ export interface PaperItem {
   image?: string; // optional diagram / equation image (e.g. maths drawings)
 }
 
-export type AnswerKey = Record<string, { correctIndex: number; marks: number }>;
+export type AnswerKey = Record<string, { correctIndex: number; marks: number; modelAnswer?: string }>;
 
 /**
  * Build a per-student paper from the exam's linked questions.
@@ -62,7 +62,7 @@ export type AnswerKey = Record<string, { correctIndex: number; marks: number }>;
  */
 export function buildPaper(
   exam: CbtExam,
-  questions: { id: string; text: string; type: string; options: unknown; correctIndex: number; marks: number; image?: string }[]
+  questions: { id: string; text: string; type: string; options: unknown; correctIndex: number; marks: number; image?: string; modelAnswer?: string }[]
 ): { paper: PaperItem[]; answerKey: AnswerKey } {
   let pool = [...questions];
 
@@ -75,10 +75,11 @@ export function buildPaper(
   const answerKey: AnswerKey = {};
 
   for (const q of pool) {
-    let options: string[] = Array.isArray(q.options) ? (q.options as string[]) : [];
+    const isTheory = (q.type || "").toUpperCase() === "THEORY";
+    let options: string[] = isTheory ? [] : Array.isArray(q.options) ? (q.options as string[]) : [];
     let correctIndex = q.correctIndex;
 
-    if (exam.shuffleOptions && options.length > 1) {
+    if (!isTheory && exam.shuffleOptions && options.length > 1) {
       const indexed = options.map((opt, idx) => ({ opt, idx }));
       const mixed = shuffle(indexed);
       options = mixed.map((m) => m.opt);
@@ -93,7 +94,11 @@ export function buildPaper(
       marks: q.marks,
       image: q.image || undefined,
     });
-    answerKey[q.id] = { correctIndex, marks: q.marks };
+    answerKey[q.id] = {
+      correctIndex,
+      marks: q.marks,
+      ...(isTheory ? { modelAnswer: q.modelAnswer || "" } : {}),
+    };
   }
 
   return { paper, answerKey };
@@ -106,25 +111,51 @@ export interface GradedQuestion {
   isCorrect: boolean;
   marksAwarded: number;
   marksAvailable: number;
+  theory: boolean; // A28 — theory questions are graded manually by the teacher
 }
 
 export interface GradeResult {
-  score: number;
-  totalMarks: number;
+  score: number; // auto-graded objectives score only
+  totalMarks: number; // full paper total (objectives + theory)
+  objTotal: number; // marks available from auto-gradable questions
+  theoryTotal: number; // marks available from theory questions (0 = no theory)
   percentage: number;
   perQuestion: GradedQuestion[];
 }
 
-/** Grade saved answers against the server-only answer key */
+/**
+ * Grade saved answers against the server-only answer key.
+ * A28 — THEORY questions are NEVER auto-graded: they are flagged for the
+ * teacher's manual grading step. `score` therefore contains objectives marks only.
+ */
 export function gradeAnswers(paper: PaperItem[], answerKey: AnswerKey, answers: CbtAnswer[]): GradeResult {
   let score = 0;
-  const totalMarks = paper.reduce((sum, p) => sum + (p.marks || 0), 0);
+  let objTotal = 0;
+  let theoryTotal = 0;
 
   const byQuestion = new Map(answers.map((a) => [a.questionId, a]));
   const perQuestion: GradedQuestion[] = paper.map((p) => {
+    const isTheory = (p.type || "").toUpperCase() === "THEORY";
+    if (isTheory) theoryTotal += p.marks || 0;
+    else objTotal += p.marks || 0;
+
     const key = answerKey[p.id];
     const saved = byQuestion.get(p.id);
     const selectedIndex = saved ? saved.selectedIndex : -1;
+
+    if (isTheory) {
+      // Manual grading — awarded marks stay untouched here (teacher sets them later)
+      return {
+        questionId: p.id,
+        selectedIndex,
+        correctIndex: -1,
+        isCorrect: false,
+        marksAwarded: saved ? saved.marksAwarded : 0,
+        marksAvailable: p.marks,
+        theory: true,
+      };
+    }
+
     const isCorrect = !!key && selectedIndex === key.correctIndex;
     const marksAwarded = isCorrect ? key.marks : 0;
     score += marksAwarded;
@@ -135,12 +166,16 @@ export function gradeAnswers(paper: PaperItem[], answerKey: AnswerKey, answers: 
       isCorrect,
       marksAwarded,
       marksAvailable: p.marks,
+      theory: false,
     };
   });
 
+  const totalMarks = objTotal + theoryTotal;
   return {
     score,
     totalMarks,
+    objTotal,
+    theoryTotal,
     percentage: totalMarks > 0 ? Math.round((score / totalMarks) * 1000) / 10 : 0,
     perQuestion,
   };
@@ -167,22 +202,24 @@ export async function finalizeAttempt(
   attemptId: string,
   tenantId: string,
   auto: boolean
-): Promise<{ ok: true; score: number; totalMarks: number; percentage: number } | { ok: false; message: string }> {
+): Promise<FinalizeResult> {
   const attempt = await db.cbtAttempt.findFirst({
     where: { id: attemptId, tenantId },
     include: { answers: true },
   });
   if (!attempt) return { ok: false, message: "Attempt not found" };
   if (attempt.status === "SUBMITTED") {
-    return {
-      ok: true,
-      score: attempt.score,
-      totalMarks: attempt.totalMarks,
-      percentage: attempt.totalMarks > 0 ? Math.round((attempt.score / attempt.totalMarks) * 1000) / 10 : 0,
-    };
+    const theoryTotal = theoryTotalOf(parsePaper(attempt.paper));
+    return finalizeOk(attempt, theoryTotal);
   }
 
   const grade = gradeAnswers(parsePaper(attempt.paper), parseAnswerKey(attempt.answerKey), attempt.answers);
+
+  // A28 — while theory is ungraded, score/totalMarks describe the objectives
+  // portion only, so every percentage shown is correct for what is graded.
+  const hasTheory = grade.theoryTotal > 0;
+  const storedScore = grade.score;
+  const storedTotal = hasTheory ? grade.objTotal : grade.totalMarks;
 
   await db.$transaction([
     ...grade.perQuestion.map((q) =>
@@ -197,13 +234,52 @@ export async function finalizeAttempt(
         status: "SUBMITTED",
         submittedAt: new Date(),
         autoSubmitted: auto,
-        score: grade.score,
-        totalMarks: grade.totalMarks,
+        score: storedScore,
+        totalMarks: storedTotal,
+        theoryAwarded: hasTheory ? null : 0,
       },
     }),
   ]);
 
-  return { ok: true, score: grade.score, totalMarks: grade.totalMarks, percentage: grade.percentage };
+  return {
+    ok: true,
+    score: storedScore,
+    totalMarks: storedTotal,
+    percentage: storedTotal > 0 ? Math.round((storedScore / storedTotal) * 1000) / 10 : 0,
+    theoryTotal: grade.theoryTotal,
+    theoryPending: hasTheory,
+  };
+}
+
+/** Sum of THEORY marks inside a paper (0 = no theory) */
+export function theoryTotalOf(paper: PaperItem[]): number {
+  return paper.reduce((s, p) => (((p.type || "").toUpperCase() === "THEORY") ? s + (p.marks || 0) : s), 0);
+}
+
+/** Shape a submitted attempt's stored values into the standard result object */
+function finalizeOk(
+  attempt: { score: number; totalMarks: number; theoryAwarded: number | null },
+  theoryTotal: number
+): FinalizeResult {
+  const pending = theoryTotal > 0 && attempt.theoryAwarded === null;
+  return {
+    ok: true,
+    score: attempt.score,
+    totalMarks: attempt.totalMarks,
+    percentage: attempt.totalMarks > 0 ? Math.round((attempt.score / attempt.totalMarks) * 1000) / 10 : 0,
+    theoryTotal,
+    theoryPending: pending,
+  };
+}
+
+export interface FinalizeResult {
+  ok: boolean;
+  message?: string;
+  score?: number;
+  totalMarks?: number;
+  percentage?: number;
+  theoryTotal?: number;
+  theoryPending?: boolean;
 }
 
 // ============================================================
@@ -224,6 +300,8 @@ export interface TickResult {
   score?: number;
   totalMarks?: number;
   percentage?: number;
+  theoryTotal?: number; // A28 — theory marks in the paper (0 = none)
+  theoryPending?: boolean; // A28 — true when theory still needs teacher grading
 }
 
 /**
@@ -238,13 +316,14 @@ export interface TickResult {
 export async function tickAttempt(
   attempt: Pick<
     CbtAttempt,
-    "id" | "tenantId" | "status" | "remainingSeconds" | "lastActiveAt" | "startedAt" | "deadlineAt" | "score" | "totalMarks"
+    "id" | "tenantId" | "status" | "remainingSeconds" | "lastActiveAt" | "startedAt" | "deadlineAt" | "score" | "totalMarks" | "paper" | "theoryAwarded"
   >,
   examEndsAt: Date,
   now: Date = new Date()
 ): Promise<TickResult> {
   if (attempt.status === "SUBMITTED") {
     const percentage = attempt.totalMarks > 0 ? Math.round((attempt.score / attempt.totalMarks) * 1000) / 10 : 0;
+    const tTotal = theoryTotalOf(parsePaper(attempt.paper));
     return {
       expired: false,
       remainingSeconds: 0,
@@ -252,6 +331,8 @@ export async function tickAttempt(
       score: attempt.score,
       totalMarks: attempt.totalMarks,
       percentage,
+      theoryTotal: tTotal,
+      theoryPending: tTotal > 0 && attempt.theoryAwarded === null,
     };
   }
 
@@ -280,6 +361,8 @@ export async function tickAttempt(
       score: result.score,
       totalMarks: result.totalMarks,
       percentage: result.percentage,
+      theoryTotal: result.theoryTotal,
+      theoryPending: result.theoryPending,
     };
   }
 
@@ -423,15 +506,34 @@ export async function syncExamScoresToResults(
 
   const attempts = await db.cbtAttempt.findMany({
     where: { tenantId, examId, status: "SUBMITTED" },
-    select: { studentId: true, studentName: true, score: true, totalMarks: true, attemptNo: true },
+    select: { studentId: true, studentName: true, score: true, totalMarks: true, attemptNo: true, theoryAwarded: true, paper: true },
   });
   if (attempts.length === 0) {
     return { ok: false, message: "No submitted attempts to push yet" };
   }
 
+  // A28 — attempts whose theory part is still ungraded can NEVER be pushed:
+  // the results sheet only ever receives fully graded papers.
+  const graded = attempts.filter(
+    (a) => !(theoryTotalOf(parsePaper(a.paper)) > 0 && a.theoryAwarded === null)
+  );
+  const pendingStudents = new Set<string>();
+  if (graded.length !== attempts.length) {
+    const gradedStudents = new Set(graded.map((a) => a.studentId));
+    for (const a of attempts) {
+      if (!gradedStudents.has(a.studentId)) pendingStudents.add(a.studentName || a.studentId);
+    }
+  }
+  if (graded.length === 0) {
+    return {
+      ok: false,
+      message: `No pushable attempts yet — ${pendingStudents.size} student(s) are still waiting for their theory part to be graded first.`,
+    };
+  }
+
   // Best attempt per student (highest raw score; tie -> latest attempt)
   const best = new Map<string, { studentName: string; score: number; totalMarks: number; attemptNo: number }>();
-  for (const a of attempts) {
+  for (const a of graded) {
     const cur = best.get(a.studentId);
     if (!cur || a.score > cur.score || (a.score === cur.score && a.attemptNo > cur.attemptNo)) {
       best.set(a.studentId, { studentName: a.studentName, score: a.score, totalMarks: a.totalMarks, attemptNo: a.attemptNo });
@@ -446,9 +548,13 @@ export async function syncExamScoresToResults(
     if (r.synced) syncedCount++;
   }
 
+  const pendingNote = pendingStudents.size > 0
+    ? ` — ${pendingStudents.size} student(s) skipped until you grade their theory: ${Array.from(pendingStudents).slice(0, 6).join(", ")}${pendingStudents.size > 6 ? "…" : ""}`
+    : "";
+
   return {
     ok: true,
-    message: `Scores pushed to results — ${syncedCount} updated, ${best.size - syncedCount} already up to date (${target.label}, out of ${target.max})`,
+    message: `Scores pushed to results — ${syncedCount} updated, ${best.size - syncedCount} already up to date (${target.label}, out of ${target.max})${pendingNote}`,
     syncedCount,
     scaledByStudent,
   };
@@ -485,6 +591,58 @@ export async function requireStudent(
 
 async function findStudent(tenantId: string, studentId: string) {
   return db.student.findFirst({ where: { id: studentId, tenantId } });
+}
+
+// ─── A27 — department → subject scoping (students) ─────────────────────────
+// Students carry a Department (Student.department: "Science" | "Art" |
+// "Commerce" | "" = None / junior students). Subjects carry the same tag
+// (Subject.department, "" = offered to EVERY department — English, Maths...).
+// A senior student should only sit exams for subjects in their department,
+// plus general subjects. Subjects that are not registered in the Subject
+// table at all stay visible to everyone, so nothing silently disappears
+// while a school has not finished tagging its subjects.
+
+export function normSubjectKey(s: string): string {
+  return (s || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+export interface DepartmentScope {
+  /** true when the student has a department set — scoping applies */
+  scoped: boolean;
+  /** normalized subject names the student MAY see (tagged with their department + general) */
+  allowed: Set<string>;
+  /** normalized names of every subject on record for the school */
+  registered: Set<string>;
+  /** the student's department exactly as stored */
+  department: string;
+}
+
+export async function loadDepartmentScope(tenantId: string, department: string): Promise<DepartmentScope> {
+  const registered = new Set<string>();
+  const allowed = new Set<string>();
+  const dept = normSubjectKey(department);
+  const scoped = !!dept;
+  if (scoped) {
+    const subjects = await db.subject.findMany({
+      where: { tenantId },
+      select: { name: true, department: true },
+    });
+    for (const s of subjects) {
+      const key = normSubjectKey(s.name);
+      if (!key) continue;
+      registered.add(key);
+      if (!s.department || normSubjectKey(s.department) === dept) allowed.add(key);
+    }
+  }
+  return { scoped, allowed, registered, department: department || "" };
+}
+
+/** Is one exam subject inside this student's department scope? Unknown subjects pass. */
+export function subjectInScope(scope: DepartmentScope, examSubject: string): boolean {
+  if (!scope.scoped) return true;
+  const key = normSubjectKey(examSubject);
+  if (!scope.registered.has(key)) return true; // not in the Subject table → visible to everyone
+  return scope.allowed.has(key);
 }
 
 export function jsonError(message: string, status = 400) {

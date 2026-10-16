@@ -52,8 +52,11 @@ export async function GET(
 
     if (tick.status === "IN_PROGRESS") {
       const savedAnswers: Record<string, number> = {};
-      for (const a of attempt.answers) savedAnswers[a.questionId] = a.selectedIndex;
-
+      const savedTextAnswers: Record<string, string> = {};
+      for (const a of attempt.answers) {
+        savedAnswers[a.questionId] = a.selectedIndex;
+        if (a.answerText) savedTextAnswers[a.questionId] = a.answerText;
+      }
       return NextResponse.json({
         success: true,
         data: {
@@ -77,7 +80,15 @@ export async function GET(
       data: {
         state: "submitted",
         autoSubmitted: attempt.autoSubmitted,
-        result: showResult ? { score: attempt.score, totalMarks: attempt.totalMarks, percentage } : null,
+        result: showResult
+          ? {
+            score: attempt.score,
+            totalMarks: attempt.totalMarks,
+            percentage,
+            theoryPending: tTotal > 0 && attempt.theoryAwarded === null,
+            theoryTotal: tTotal,
+          }
+          : null,
         resultHidden: !showResult,
         exam: attempt.exam,
       },

@@ -7,7 +7,7 @@
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { requireStudent, finalizeAttempt, tickAttempt } from "@/lib/cbt";
+import { requireStudent, finalizeAttempt, parsePaper, theoryTotalOf, tickAttempt } from "@/lib/cbt";
 
 export async function POST(
   request: Request,
@@ -32,10 +32,11 @@ export async function POST(
     if (attempt.status === "SUBMITTED") {
       // Idempotent — return the existing result (gated by the visibility setting)
       const percentage = attempt.totalMarks > 0 ? Math.round((attempt.score / attempt.totalMarks) * 1000) / 10 : 0;
+      const pending = attempt.theoryAwarded === null && theoryTotalOf(parsePaper(attempt.paper)) > 0;
       return NextResponse.json({
         success: true,
         data: {
-          result: showResult ? { score: attempt.score, totalMarks: attempt.totalMarks, percentage } : null,
+          result: showResult ? { score: attempt.score, totalMarks: attempt.totalMarks, percentage, theoryPending: pending } : null,
           resultHidden: !showResult,
         },
       });
@@ -44,15 +45,15 @@ export async function POST(
     // Advance the pausable clock — this auto-finalizes when time is up or the window closed
     const tick = await tickAttempt(attempt, attempt.exam.endsAt);
 
-    let result: { score: number; totalMarks: number; percentage: number };
+    let result: { score: number; totalMarks: number; percentage: number; theoryPending?: boolean };
     let auto = false;
-
     if (tick.expired) {
       auto = true;
       result = {
-        score: tick.score ?? 0,
-        totalMarks: tick.totalMarks ?? 0,
-        percentage: tick.percentage ?? 0,
+        score: graded.score ?? 0,
+        totalMarks: graded.totalMarks ?? 0,
+        percentage: graded.percentage ?? 0,
+        theoryPending: graded.theoryPending,
       };
     } else {
       const graded = await finalizeAttempt(attempt.id, student.tenantId, false);

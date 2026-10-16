@@ -19,7 +19,7 @@ export async function GET(request: Request) {
     const where: Record<string, unknown> = { tenantId };
     if (subject) where.subject = subject;
     if (klass) where.class = klass;
-    if (type === "MCQ" || type === "TRUE_FALSE") where.type = type;
+    if (type === "MCQ" || type === "TRUE_FALSE" || type === "THEORY") where.type = type;
     if (search) where.text = { contains: search };
 
     const questions = await db.cbtQuestion.findMany({
@@ -28,15 +28,16 @@ export async function GET(request: Request) {
       take: 500,
     });
 
-    const [total, mcqCount, tfCount] = await Promise.all([
+    const [total, mcqCount, tfCount, theoryCount] = await Promise.all([
       db.cbtQuestion.count({ where: { tenantId } }),
       db.cbtQuestion.count({ where: { tenantId, type: "MCQ" } }),
       db.cbtQuestion.count({ where: { tenantId, type: "TRUE_FALSE" } }),
+      db.cbtQuestion.count({ where: { tenantId, type: "THEORY" } }),
     ]);
 
     return NextResponse.json({
       success: true,
-      data: { questions, stats: { total, mcqCount, tfCount } },
+      data: { questions, stats: { total, mcqCount, tfCount, theoryCount } },
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Unknown error occurred";
@@ -54,10 +55,32 @@ export async function POST(request: Request) {
     if (!user || !isStaffRole(user.role)) return jsonError("Access denied", 403);
 
     const body = await request.json();
-    const { subject, class: klass, type, text, options, correctIndex, marks, explanation, image } = body;
+    const { subject, class: klass, type, text, options, correctIndex, marks, explanation, image, modelAnswer } = body;
 
     if (!subject?.trim()) return jsonError("Subject is required");
     if (!text?.trim()) return jsonError("Question text is required");
+
+    // A28 — THEORY questions: typed answer, graded manually by the teacher
+    if (type === "THEORY") {
+      const question = await db.cbtQuestion.create({
+        data: {
+          tenantId,
+          subject: subject.trim(),
+          class: (klass || "").trim(),
+          type: "THEORY",
+          text: text.trim(),
+          options: [],
+          correctIndex: 0,
+          marks: Math.max(1, Math.min(100, Number(marks) || 1)),
+          modelAnswer: (modelAnswer || "").trim(),
+          explanation: (explanation || "").trim(),
+          image: typeof image === "string" ? image.trim() : "",
+          createdBy: userId,
+        },
+      });
+      return NextResponse.json({ success: true, data: question, message: "Theory question added to the bank" });
+    }
+
     if (!Array.isArray(options) || options.length < 2) return jsonError("At least 2 options are required");
     const cleanedOptions = options.map((o: unknown) => String(o ?? "").trim()).filter((o: string) => o.length > 0);
     if (cleanedOptions.length < 2) return jsonError("At least 2 non-empty options are required");

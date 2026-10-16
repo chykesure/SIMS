@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
-  Plus, Pencil, Trash2, Rocket, Ban, Loader2, FileText, BarChart3, Eye, EyeOff, ChevronLeft, ChevronRight, Check,
+  Plus, Pencil, Trash2, Rocket, Ban, Loader2, FileText, BarChart3, Eye, EyeOff, ChevronLeft, ChevronRight, Check, Printer,
 } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/table";
 import { examStatusMeta, formatDateTime, type SessionOption } from "@/components/cbt/cbt-view";
 import type { CbtQuestionRow } from "@/components/cbt/cbt-questions-tab";
+import { CbtExamPrint } from "@/components/cbt/cbt-exam-print";
 
 export interface CbtExamRow {
   id: string;
@@ -142,6 +143,8 @@ export function ExamsTab({
   const [bankSearch, setBankSearch] = useState("");
 
   const [deleteTarget, setDeleteTarget] = useState<CbtExamRow | null>(null);
+  // A27 — printable review copy (question paper + optional answer key)
+  const [printExam, setPrintExam] = useState<CbtExamRow | null>(null);
 
   const loadExams = useCallback(async () => {
     setLoading(true);
@@ -528,6 +531,13 @@ export function ExamsTab({
                             )}
                             <Button
                               variant="ghost" size="icon" className="size-8"
+                              title="Print questions (teacher review copy)"
+                              onClick={() => setPrintExam(exam)}
+                            >
+                              <Printer className="size-3.5" />
+                            </Button>
+                            <Button
+                              variant="ghost" size="icon" className="size-8"
                               title={(exam._count?.attempts ?? 0) > 0 ? "Edit attempts & result visibility" : "Edit"}
                               onClick={() => openEdit(exam)}
                             >
@@ -820,6 +830,11 @@ export function ExamsTab({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* A27 — printable question paper (review copy for the subject teacher) */}
+      {printExam && (
+        <CbtExamPrint examId={printExam.id} onClose={() => setPrintExam(null)} />
+      )}
     </div>
   );
 }

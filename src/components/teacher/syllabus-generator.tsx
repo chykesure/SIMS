@@ -24,7 +24,7 @@ interface WeekData {
   resourceId?: string
 }
 
-export function SyllabusGenerator({ dailyLimit, dailyUsed }: { dailyLimit: number; dailyUsed: number }) {
+export function SyllabusGenerator({ dailyLimit, dailyUsed, subjects = [], classes = [] }: { dailyLimit: number; dailyUsed: number; subjects?: string[]; classes?: string[] }) {
   const { user, tenant } = useAppStore()
   const primaryColor = tenant?.primaryColor || '#821329'
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -269,11 +269,34 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed }: { dailyLimit: numbe
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label className="text-sm">Subject *</Label>
-                <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. Literature in English" />
+                <Select value={subject} onValueChange={setSubject}>
+                  <SelectTrigger><SelectValue placeholder={subjects.length ? 'Select subject' : 'No subjects yet'} /></SelectTrigger>
+                  <SelectContent>
+                    {subjects.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                    {subjects.length === 0 && (
+                      <div className="px-3 py-2 text-xs text-muted-foreground">No subjects added yet — add them under Subjects first.</div>
+                    )}
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-1.5">
-                <Label className="text-sm">Class</Label>
-                <Input value={className} onChange={(e) => setClassName(e.target.value)} placeholder="e.g. SS3" />
+                <div className="flex items-center justify-between">
+                  <Label className="text-sm">Class</Label>
+                  {className && (
+                    <button onClick={() => setClassName('')} className="text-xs text-muted-foreground hover:text-red-500 flex items-center gap-0.5">
+                      <X className="size-3" /> Clear
+                    </button>
+                  )}
+                </div>
+                <Select value={className} onValueChange={setClassName}>
+                  <SelectTrigger><SelectValue placeholder={classes.length ? 'Select class' : 'No classes yet'} /></SelectTrigger>
+                  <SelectContent>
+                    {classes.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                    {classes.length === 0 && (
+                      <div className="px-3 py-2 text-xs text-muted-foreground">No classes added yet — add them under Classes first.</div>
+                    )}
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-1.5">
                 <Label className="text-sm">Term</Label>

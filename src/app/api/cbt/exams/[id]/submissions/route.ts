@@ -3,7 +3,7 @@
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getTenantId, jsonError, parsePaper } from "@/lib/cbt";
+import { getTenantId, jsonError, parsePaper, theoryTotalOf } from "@/lib/cbt";
 
 export async function GET(
   request: Request,
@@ -61,21 +61,28 @@ export async function GET(
           lowestScore: Math.round(lowest * 10) / 10,
           passRate: Math.round(passRate * 10) / 10,
         },
-        attempts: attempts.map((a) => ({
-          id: a.id,
-          studentId: a.studentId,
-          studentName: a.studentName,
-          attemptNo: a.attemptNo,
-          status: a.status,
-          startedAt: a.startedAt,
-          submittedAt: a.submittedAt,
-          autoSubmitted: a.autoSubmitted,
-          score: a.score,
-          totalMarks: a.totalMarks,
-          percentage: a.totalMarks > 0 ? Math.round((a.score / a.totalMarks) * 1000) / 10 : 0,
-          answeredCount: a._count.answers,
-          paperCount: parsePaper(a.paper).length,
-        })),
+        attempts: attempts.map((a) => {
+          const tTotal = theoryTotalOf(parsePaper(a.paper));
+          return {
+            id: a.id,
+            studentId: a.studentId,
+            studentName: a.studentName,
+            attemptNo: a.attemptNo,
+            status: a.status,
+            startedAt: a.startedAt,
+            submittedAt: a.submittedAt,
+            autoSubmitted: a.autoSubmitted,
+            score: a.score,
+            totalMarks: a.totalMarks,
+            percentage: a.totalMarks > 0 ? Math.round((a.score / a.totalMarks) * 1000) / 10 : 0,
+            answeredCount: a._count.answers,
+            paperCount: parsePaper(a.paper).length,
+            // A28 — theory grading state
+            theoryTotal: tTotal,
+            theoryPending: a.status === "SUBMITTED" && tTotal > 0 && a.theoryAwarded === null,
+            theoryAwarded: a.theoryAwarded,
+          };
+        }),
       },
     });
   } catch (error: unknown) {

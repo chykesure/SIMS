@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
 import {
-  MonitorPlay, Clock, CalendarDays, Play, RotateCcw, Loader2, RefreshCw, Trophy, Hourglass, Lock,
+  MonitorPlay, Clock, CalendarDays, Play, RotateCcw, Loader2, RefreshCw, Trophy, Hourglass, Lock, Info,
 } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
@@ -67,6 +67,8 @@ function windowMeta(w: ExamCard["window"]): { label: string; className: string }
 export function StudentCbt() {
   const [exams, setExams] = useState<ExamCard[]>([]);
   const [loading, setLoading] = useState(true);
+  // A27 — department scoping notice from the API (Science/Art/Commerce students)
+  const [note, setNote] = useState("");
   const [active, setActive] = useState<{ examId: string; attemptId?: string | null } | null>(null);
 
   const load = useCallback(async () => {
@@ -76,6 +78,7 @@ export function StudentCbt() {
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.message || "Failed to load tests");
       setExams(json.data);
+      setNote(typeof json.filterNote === "string" ? json.filterNote : "");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to load tests");
     } finally {
@@ -122,6 +125,14 @@ export function StudentCbt() {
           <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} /> Refresh
         </Button>
       </div>
+
+      {/* A27 — department scoping notice (Science/Art/Commerce students) */}
+      {note && (
+        <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-800">
+          <Info className="mt-0.5 size-4 shrink-0" />
+          <span>{note}</span>
+        </div>
+      )}
 
       {loading ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">

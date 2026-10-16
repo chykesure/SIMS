@@ -104,11 +104,12 @@ export async function GET(
           orderBy: { order: "asc" },
           include: {
             question: {
-              select: { id: true, text: true, type: true, options: true, marks: true, correctIndex: true, subject: true, class: true, image: true },
+              select: { id: true, text: true, type: true, options: true, marks: true, correctIndex: true, subject: true, class: true, image: true, explanation: true },
             },
           },
         },
         _count: { select: { attempts: true } },
+        tenant: { select: { name: true } },
       },
     });
     if (!exam) return tag(notFoundResponse(await diagnoseMissingExam(id, tenantId)));

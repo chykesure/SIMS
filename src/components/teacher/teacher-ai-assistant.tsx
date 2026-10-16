@@ -1,4 +1,6 @@
 //src/components/teacher/teacher-ai-assistant.tsx
+// A29: Subject & Class are now dropdowns fed from the school's existing
+// Subjects / Classes tables (GET /api/subjects, GET /api/classes) — no typing.
 'use client'
 
 import React, { useState, useRef, useEffect, useCallback } from 'react'
@@ -38,6 +40,7 @@ import {
   Clock,
   Zap,
   Upload,
+  X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -109,6 +112,10 @@ export function TeacherAiAssistant() {
   const [topic, setTopic] = useState('')
   const [term, setTerm] = useState('')
   const [week, setWeek] = useState('')
+
+  // A29: existing subjects / classes fetched from the DB for the dropdowns
+  const [subjectOptions, setSubjectOptions] = useState<string[]>([])
+  const [classOptions, setClassOptions] = useState<string[]>([])
 
   const [isGenerating, setIsGenerating] = useState(false)
   const [generatedContent, setGeneratedContent] = useState('')
@@ -184,6 +191,22 @@ export function TeacherAiAssistant() {
     fetchMyResources()
     fetchDailyUsage()
   }, [fetchMyResources, fetchDailyUsage])
+
+  // A29: load the school's existing subjects + classes once on mount
+  useEffect(() => {
+    let cancelled = false
+      ; (async () => {
+        try {
+          const [subsRes, clsRes] = await Promise.all([fetch('/api/subjects'), fetch('/api/classes')])
+          const subs = await subsRes.json()
+          const cls = await clsRes.json()
+          if (cancelled) return
+          setSubjectOptions((subs?.data ?? subs ?? []).map((s: { name: string }) => s.name).filter(Boolean))
+          setClassOptions((cls?.data ?? cls ?? []).map((c: { title: string }) => c.title).filter(Boolean))
+        } catch { /* silent — dropdowns stay empty and helper text guides the user */ }
+      })()
+    return () => { cancelled = true }
+  }, [])
 
   const handleGenerate = async () => {
     if (!subject.trim() || !topic.trim()) {
@@ -427,7 +450,7 @@ export function TeacherAiAssistant() {
         {/* ─── Create Tab ──────────────────────────────── */}
         {/* ─── Syllabus Tab ──────────────────────────── */}
         <TabsContent value="syllabus" className="space-y-4 sm:space-y-6">
-          <SyllabusGenerator dailyLimit={dailyLimit} dailyUsed={dailyUsed} />
+          <SyllabusGenerator dailyLimit={dailyLimit} dailyUsed={dailyUsed} subjects={subjectOptions} classes={classOptions} />
         </TabsContent>
         <TabsContent value="create" className="space-y-4 sm:space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 sm:gap-6">
@@ -447,11 +470,34 @@ export function TeacherAiAssistant() {
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-sm">Subject *</Label>
-                  <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. Mathematics" />
+                  <Select value={subject} onValueChange={setSubject}>
+                    <SelectTrigger><SelectValue placeholder={subjectOptions.length ? 'Select subject' : 'No subjects yet'} /></SelectTrigger>
+                    <SelectContent>
+                      {subjectOptions.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                      {subjectOptions.length === 0 && (
+                        <div className="px-3 py-2 text-xs text-muted-foreground">No subjects added yet — add them under Subjects first.</div>
+                      )}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="space-y-1.5">
-                  <Label className="text-sm">Class</Label>
-                  <Input value={className} onChange={(e) => setClassName(e.target.value)} placeholder="e.g. JSS 2, SSS 3" />
+                  <div className="flex items-center justify-between">
+                    <Label className="text-sm">Class</Label>
+                    {className && (
+                      <button onClick={() => setClassName('')} className="text-xs text-muted-foreground hover:text-red-500 flex items-center gap-0.5">
+                        <X className="size-3" /> Clear
+                      </button>
+                    )}
+                  </div>
+                  <Select value={className} onValueChange={setClassName}>
+                    <SelectTrigger><SelectValue placeholder={classOptions.length ? 'Select class' : 'No classes yet'} /></SelectTrigger>
+                    <SelectContent>
+                      {classOptions.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                      {classOptions.length === 0 && (
+                        <div className="px-3 py-2 text-xs text-muted-foreground">No classes added yet — add them under Classes first.</div>
+                      )}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-sm">Topic *</Label>

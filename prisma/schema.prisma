@@ -24,6 +24,7 @@ enum SystemRole {
 enum CbtQuestionType {
   MCQ
   TRUE_FALSE
+  THEORY
 }
 
 enum CbtExamStatus {
@@ -1023,6 +1024,7 @@ model CbtQuestion {
   options      Json            // ["2", "4", "6", "8"] — TRUE_FALSE uses ["True", "False"]
   correctIndex Int             // 0-based index into options
   marks        Int     @default(1)
+  modelAnswer  String  @default("")   // THEORY questions: expected answer / marking guide for the teacher
   explanation  String  @default("")   // shown after submission (optional)
   createdBy    String  @default("")
   createdAt    DateTime @default(now())
@@ -1101,6 +1103,7 @@ model CbtAttempt {
   autoSubmitted Boolean  @default(false)
   score         Float  @default(0)
   totalMarks    Float  @default(0)
+  theoryAwarded Float?
 
   tenant  Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   exam    CbtExam      @relation(fields: [examId], references: [id], onDelete: Cascade)
@@ -1116,7 +1119,8 @@ model CbtAnswer {
   tenantId      String
   attemptId     String
   questionId    String
-  selectedIndex Int     @default(-1)   // -1 = unanswered
+  selectedIndex Int     @default(-1)   // -1 = unanswered (THEORY always stays -1)
+  answerText    String  @default("")   // THEORY: the student's typed answer
   isCorrect     Boolean @default(false)
   marksAwarded  Float   @default(0)
   answeredAt    DateTime @default(now())

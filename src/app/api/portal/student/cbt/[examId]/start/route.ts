@@ -4,10 +4,14 @@
 // Pausable clock: the attempt starts with remainingSeconds = exam duration and the
 // server only deducts time between confirmed pings — logging out or losing the
 // network pauses the timer. Correct answers NEVER leave the server.
+// A27: department scoping enforced here too — the list hides other departments'
+// exams, this blocks starting one by pasting a direct link.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { requireStudent, buildPaper, jsonError, tickAttempt } from "@/lib/cbt";
+import { requireStudent, buildPaper, jsonError, tickAttempt, loadDepartmentScope, subjectInScope } from "@/lib/cbt";
+
+console.log(">>> [CBT-PROOF] portal/student/cbt/[examId]/start/route.ts — A27 loaded <<<");
 
 export async function POST(
   request: Request,
@@ -37,6 +41,15 @@ export async function POST(
     });
     if (!exam) return jsonError("Exam not found or not published", 404);
     if (exam.class !== student.class) return jsonError("This exam is not for your class", 403);
+
+    // A27 — department scoping: a Science student cannot start a Commerce exam
+    // (and vice versa) even by pasting the direct link. General subjects and
+    // unregistered subjects pass; students with no department pass always.
+    const scope = await loadDepartmentScope(student.tenantId, student.department);
+    if (!subjectInScope(scope, exam.subject)) {
+      return jsonError("This exam is not for your department's subjects", 403);
+    }
+
     if (now < exam.startsAt) return jsonError("This exam has not started yet", 403);
     if (now > exam.endsAt) return jsonError("This exam window has closed", 403);
 

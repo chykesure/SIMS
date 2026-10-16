@@ -461,8 +461,10 @@ export async function POST(request: Request) {
       });
     }
 
-    // Default: general lesson note generation
-    const { topic, level } = body;
+    // Default: single-topic generation (lesson note or exam paper)
+    // A29-hotfix: `week` was referenced but never destructured — crashed the
+    // Create tab (lesson note / exam paper) with ReferenceError at runtime.
+    const { topic, level, resourceType, week } = body;
     if (!topic) {
       return new Response(
         JSON.stringify({ error: "Topic is required" }),

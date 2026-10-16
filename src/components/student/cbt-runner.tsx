@@ -22,6 +22,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -58,6 +59,7 @@ interface ResultData {
   score: number;
   totalMarks: number;
   percentage: number;
+  theoryPending?: boolean;
 }
 
 type Phase = "starting" | "taking" | "submitting" | "result";
@@ -86,6 +88,9 @@ export function CbtRunner({
   const [exam, setExam] = useState<RunnerExamMeta | null>(null);
   const [paper, setPaper] = useState<PaperItem[]>([]);
   const [answers, setAnswers] = useState<Record<string, number>>({});
+  // A28 — typed theory answers (questionId -> text)
+  const [textAnswers, setTextAnswers] = useState<Record<string, string>>({});
+  const theorySaveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const [current, setCurrent] = useState(0);
 
   const [remaining, setRemaining] = useState<number>(0);
@@ -140,6 +145,7 @@ export function CbtRunner({
             exam: d.exam,
           });
           setAnswers(d.savedAnswers || {});
+          setTextAnswers(d.savedTextAnswers || {});
         }
       } catch (error) {
         setStartError(error instanceof Error ? error.message : "Failed to resume");
@@ -287,6 +293,39 @@ export function CbtRunner({
     })();
   };
 
+  // A28 — theory answers: debounced auto-save 900ms after typing stops
+  const theoryAnswered = (id: string) => !!textAnswers[id] && textAnswers[id].trim().length > 0;
+  const typeTheoryAnswer = (questionId: string, text: string) => {
+    if (!attemptId) return;
+    setTextAnswers((t) => ({ ...t, [questionId]: text }));
+    setSavingMap((m) => ({ ...m, [questionId]: "saving" }));
+    const timer = theorySaveTimers.current[questionId];
+    if (timer) clearTimeout(timer);
+    theorySaveTimers.current[questionId] = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/portal/student/cbt/attempts/${attemptId}/answer`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ questionId, answerText: text }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) throw new Error(json.message || "Save failed");
+        markOnline();
+        if (typeof json.data?.remainingSeconds === "number") adoptRemaining(json.data.remainingSeconds);
+        setSavingMap((m) => ({ ...m, [questionId]: "saved" }));
+      } catch {
+        setSavingMap((m) => { const { [questionId]: _drop, ...rest } = m; return rest; });
+        markOffline();
+        toast.error("Could not save your theory answer — check your connection and try again.");
+      }
+    }, 900);
+  };
+  const flushTheorySaves = () => {
+    Object.values(theorySaveTimers.current).forEach((t) => clearTimeout(t));
+    theorySaveTimers.current = {};
+  };
+  const submitNow = (auto: boolean) => { flushTheorySaves(); doSubmit(auto); };
+
   // ---------- render ----------
 
   if (phase === "starting") {
@@ -359,7 +398,10 @@ export function CbtRunner({
   }
 
   const item = paper[current];
-  const answeredCount = Object.values(answers).filter((v) => v >= 0).length;
+  const isTheoryItem = !!item && (item.type || "").toUpperCase() === "THEORY";
+  const answeredCount = paper.filter((p) =>
+    (p.type || "").toUpperCase() === "THEORY" ? theoryAnswered(p.id) : answers[p.id] !== undefined && answers[p.id] >= 0
+  ).length;
   const progressPct = paper.length ? Math.round((answeredCount / paper.length) * 100) : 0;
   const lowTime = remaining <= 60;
 
@@ -423,28 +465,43 @@ export function CbtRunner({
                 </div>
               )}
 
-              <RadioGroup
-                value={answers[item.id] !== undefined ? String(answers[item.id]) : undefined}
-                onValueChange={(v) => pickAnswer(item.id, Number(v))}
-                className="gap-2.5"
-              >
-                {item.options.map((opt, i) => (
-                  <Label
-                    key={i}
-                    className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 text-sm font-normal transition-colors ${
-                      answers[item.id] === i
+              {isTheoryItem ? (
+                <div className="space-y-2">
+                  <Textarea
+                    value={textAnswers[item.id] || ""}
+                    onChange={(e) => typeTheoryAnswer(item.id, e.target.value)}
+                    placeholder="Type your answer here..."
+                    className="min-h-[180px] text-sm leading-relaxed"
+                    disabled={phase !== "taking"}
+                  />
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>Theory question — your teacher will grade this part manually.</span>
+                    <span>{(textAnswers[item.id] || "").trim().split(/\s+/).filter(Boolean).length} words</span>
+                  </div>
+                </div>
+              ) : (
+                <RadioGroup
+                  value={answers[item.id] !== undefined ? String(answers[item.id]) : undefined}
+                  onValueChange={(v) => pickAnswer(item.id, Number(v))}
+                  className="gap-2.5"
+                >
+                  {item.options.map((opt, i) => (
+                    <Label
+                      key={i}
+                      className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 text-sm font-normal transition-colors ${answers[item.id] === i
                         ? "border-indigo-300 bg-indigo-50 ring-1 ring-indigo-200"
                         : "hover:bg-muted/60"
-                    }`}
-                  >
-                    <RadioGroupItem value={String(i)} className="mt-0.5" />
-                    <span>
-                      <span className="mr-1.5 font-semibold">{String.fromCharCode(65 + i)}.</span>
-                      {opt}
-                    </span>
-                  </Label>
-                ))}
-              </RadioGroup>
+                        }`}
+                    >
+                      <RadioGroupItem value={String(i)} className="mt-0.5" />
+                      <span>
+                        <span className="mr-1.5 font-semibold">{String.fromCharCode(65 + i)}.</span>
+                        {opt}
+                      </span>
+                    </Label>
+                  ))}
+                </RadioGroup>
+              )}
 
               <div className="flex items-center justify-between pt-2">
                 <Button variant="outline" onClick={() => setCurrent((c) => Math.max(0, c - 1))} disabled={current === 0}>
@@ -470,18 +527,18 @@ export function CbtRunner({
             </p>
             <div className="grid grid-cols-8 gap-1.5 lg:grid-cols-5">
               {paper.map((p, i) => {
-                const answered = answers[p.id] !== undefined && answers[p.id] >= 0;
+                const isTheoryQ = (p.type || "").toUpperCase() === "THEORY";
+                const answered = isTheoryQ ? theoryAnswered(p.id) : answers[p.id] !== undefined && answers[p.id] >= 0;
                 return (
                   <button
                     key={p.id}
                     onClick={() => setCurrent(i)}
-                    className={`flex size-8 items-center justify-center rounded-md text-xs font-semibold transition-colors ${
-                      i === current
-                        ? "bg-indigo-600 text-white ring-2 ring-indigo-300"
-                        : answered
-                          ? "bg-emerald-100 text-emerald-700"
-                          : "bg-muted text-muted-foreground hover:bg-muted/70"
-                    }`}
+                    className={`flex size-8 items-center justify-center rounded-md text-xs font-semibold transition-colors ${i === current
+                      ? "bg-indigo-600 text-white ring-2 ring-indigo-300"
+                      : answered
+                        ? (isTheoryQ ? "bg-violet-100 text-violet-700" : "bg-emerald-100 text-emerald-700")
+                        : "bg-muted text-muted-foreground hover:bg-muted/70"
+                      }`}
                   >
                     {i + 1}
                   </button>
@@ -509,7 +566,7 @@ export function CbtRunner({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep working</AlertDialogCancel>
-            <AlertDialogAction onClick={() => doSubmit(false)}>Submit test</AlertDialogAction>
+            <AlertDialogAction onClick={() => submitNow(false)}>Submit test</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

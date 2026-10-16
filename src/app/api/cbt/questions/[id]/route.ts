@@ -22,10 +22,31 @@ export async function PUT(
     if (!existing) return jsonError("Question not found", 404);
 
     const body = await request.json();
-    const { subject, class: klass, type, text, options, correctIndex, marks, explanation, image } = body;
+    const { subject, class: klass, type, text, options, correctIndex, marks, explanation, image, modelAnswer } = body;
 
     if (!subject?.trim()) return jsonError("Subject is required");
     if (!text?.trim()) return jsonError("Question text is required");
+
+    // A28 — THEORY questions: no options; marking guide lives in modelAnswer
+    if (type === "THEORY") {
+      const question = await db.cbtQuestion.update({
+        where: { id },
+        data: {
+          subject: subject.trim(),
+          class: (klass || "").trim(),
+          type: "THEORY",
+          text: text.trim(),
+          options: [],
+          correctIndex: 0,
+          marks: Math.max(1, Math.min(100, Number(marks) || 1)),
+          modelAnswer: (modelAnswer || "").trim(),
+          explanation: (explanation || "").trim(),
+          image: typeof image === "string" ? image.trim() : "",
+        },
+      });
+      return NextResponse.json({ success: true, data: question, message: "Question updated" });
+    }
+
     if (!Array.isArray(options) || options.length < 2) return jsonError("At least 2 options are required");
     const cleanedOptions = options.map((o: unknown) => String(o ?? "").trim()).filter((o: string) => o.length > 0);
     if (cleanedOptions.length < 2) return jsonError("At least 2 non-empty options are required");
