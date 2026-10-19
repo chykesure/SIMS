@@ -3,7 +3,7 @@
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getTenantId, getUserId, isStaffRole, jsonError } from "@/lib/attendance";
+import { getTenantId, getUserId, isStaffRole, loadTeacherClasses, classAllowed, jsonError } from "@/lib/attendance";
 
 const VALID = ["PRESENT", "ABSENT", "LATE", "EXCUSED"] as const;
 
@@ -29,6 +29,16 @@ export async function POST(request: Request) {
     const session = await db.attendanceSession.findFirst({ where: { id: sessionId, tenantId } });
     if (!session) return jsonError("Session not found", 404);
     if (session.status !== "ACTIVE") return jsonError("This register is closed — reopen it to edit marks", 409);
+
+    // A30-B2 (#5b) — defence in depth: a teacher with configured Classes can
+    // only save marks on registers for their own classes.
+    const allowedClasses = await loadTeacherClasses(tenantId, userId);
+    if (!classAllowed(allowedClasses, session.class)) {
+      return jsonError(
+        `You can only mark attendance for your own classes (${allowedClasses?.join(", ")}). Ask the admin to update your Classes in the staff record if this is wrong.`,
+        403
+      );
+    }
 
     const cleaned = Array.isArray(marks) ? marks.filter((m) => m?.studentId && VALID.includes(m.status as typeof VALID[number])) : [];
     const clearIds = Array.isArray(clear) ? clear.filter((x): x is string => typeof x === "string" && !!x) : [];

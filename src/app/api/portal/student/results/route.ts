@@ -52,6 +52,76 @@ export async function GET(request: Request) {
       );
     }
 
+    // ── A30-B2 — Portal Access gate ────────────────────────────────────────
+    if ((student as { portalAccess?: string }).portalAccess === "blocked") {
+      return NextResponse.json(
+        { success: false, message: "Your portal access has been disabled by your school. Please contact the school administrator." },
+        { status: 403 }
+      );
+    }
+
+    // ── Results access control ────────────────────────────────────────────
+    // resultAccess: "auto" (default) = blocked while fees are outstanding
+    //               "allowed" = always allowed | "blocked" = always restricted
+    const access = (student.resultAccess || "auto").toLowerCase();
+    if (access !== "allowed") {
+      // Compute outstanding fees (same engine as /api/portal/student/fees)
+      const feeAssignments = await db.feeAssignment.findMany({
+        where: {
+          tenantId,
+          isActive: true,
+          OR: [{ className: "all" }, { className: student.class }],
+        },
+        include: { feeType: { select: { name: true } } },
+      });
+      const payments = await db.payment.findMany({
+        where: { tenantId, studentId: student.id },
+        select: { assignmentId: true, amount: true },
+      });
+
+      let totalFees = 0;
+      let totalPaid = 0;
+      const owing: { feeName: string; amount: number; paid: number; balance: number }[] = [];
+      for (const fa of feeAssignments) {
+        totalFees += fa.amount;
+        const paid = payments
+          .filter((p) => p.assignmentId === fa.id)
+          .reduce((sum, p) => sum + p.amount, 0);
+        totalPaid += paid;
+        if (paid < fa.amount) {
+          owing.push({
+            feeName: fa.feeType?.name || "School fee",
+            amount: fa.amount,
+            paid,
+            balance: fa.amount - paid,
+          });
+        }
+      }
+      const outstanding = totalFees - totalPaid;
+
+      const isBlocked = access === "blocked" || outstanding > 0;
+      if (isBlocked) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: "RESULTS_LOCKED",
+            message:
+              access === "blocked"
+                ? "Your result access has been restricted by the school. Please contact the school admin."
+                : "Your results are locked because of outstanding school fees.",
+            data: {
+              student: { fullname: student.fullname, class: student.class, regNo: student.regNo },
+              reason: access === "blocked" ? "admin_blocked" : "fees",
+              outstanding,
+              owing,
+            },
+          },
+          { status: 403 }
+        );
+      }
+    }
+    // ── End access control ────────────────────────────────────────────────
+
     const { searchParams } = new URL(request.url);
     const session = searchParams.get("session") || "";
     const term = searchParams.get("term") || "";
@@ -214,11 +284,11 @@ export async function GET(request: Request) {
         totalStudents: studentRecord?.totalStudents || classPosition?.totalStudents || 0,
         studentRecord: studentRecord
           ? {
-            attendance: studentRecord.attendance,
-            subjectsPassed: studentRecord.subjectsPassed,
-            subjectsFailed: studentRecord.subjectsFailed,
-            percentage: studentRecord.percentage,
-          }
+              attendance: studentRecord.attendance,
+              subjectsPassed: studentRecord.subjectsPassed,
+              subjectsFailed: studentRecord.subjectsFailed,
+              percentage: studentRecord.percentage,
+            }
           : null,
         availableFilters: distinctSessions.map(s => ({ session: s.session, term: s.term })),
       },

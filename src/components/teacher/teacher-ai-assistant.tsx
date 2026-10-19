@@ -1,6 +1,6 @@
 //src/components/teacher/teacher-ai-assistant.tsx
 // A29: Subject & Class are now dropdowns fed from the school's existing
-// Subjects / Classes tables (GET /api/subjects, GET /api/classes) — no typing.
+// Subjects / Classes tables (GET /api/subjects, GET /api/classes) - no typing.
 'use client'
 
 import React, { useState, useRef, useEffect, useCallback } from 'react'
@@ -46,7 +46,7 @@ import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 import { SyllabusGenerator } from './syllabus-generator'
 
-// ─── Types ─────────────────────────────────────────────
+// --- Types ---------------------------------------------
 interface ResourceData {
   id: string
   teacherId: string
@@ -74,7 +74,7 @@ interface LeaderboardEntry {
   badgeColor: string
 }
 
-// ─── Markdown Renderer (simple) ───────────────────────
+// --- Markdown Renderer (simple) -----------------------
 function SimpleMarkdown({ content }: { content: string }) {
   if (!content) return null
   const lines = content.split('\n')
@@ -83,6 +83,7 @@ function SimpleMarkdown({ content }: { content: string }) {
       {lines.map((line, i) => {
         const trimmed = line.trim()
         if (!trimmed) return <br key={i} />
+        if (trimmed === '---') return <hr key={i} className="my-3 border-border" />
         if (trimmed.startsWith('### '))
           return <h3 key={i} className="text-base font-bold mt-4 mb-1">{trimmed.replace(/^###\s+/, '')}</h3>
         if (trimmed.startsWith('## '))
@@ -90,10 +91,10 @@ function SimpleMarkdown({ content }: { content: string }) {
         if (trimmed.startsWith('# '))
           return <h1 key={i} className="text-xl font-bold mt-5 mb-2">{trimmed.replace(/^#\s+/, '')}</h1>
         if (/^\d+\.\s/.test(trimmed))
-          return <p key={i} className="ml-4 my-0.5">{trimmed}</p>
+          return <p key={i} className="ml-4 my-0.5" dangerouslySetInnerHTML={{ __html: trimmed.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>') }} />
         if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
           const text = trimmed.replace(/^[-*]\s+/, '')
-          return <p key={i} className="ml-4 my-0.5 flex gap-2"><span className="text-muted-foreground">•</span> <span dangerouslySetInnerHTML={{ __html: text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>') }} /></p>
+          return <p key={i} className="ml-4 my-0.5 flex gap-2"><span className="text-muted-foreground">*</span> <span dangerouslySetInnerHTML={{ __html: text.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>') }} /></p>
         }
         return <p key={i} className="my-0.5 leading-relaxed" dangerouslySetInnerHTML={{ __html: trimmed.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>') }} />
       })}
@@ -101,7 +102,89 @@ function SimpleMarkdown({ content }: { content: string }) {
   )
 }
 
-// ─── Main Component ───────────────────────────────────
+// --- A28 - output cleanup: the model sometimes returns JSON or fenced code ---
+// Whatever shape arrives, the teacher always sees a finished readable document.
+
+/** Render the offline/JSON weeks payload as readable markdown */
+function weeksToMarkdown(weeks: Array<Record<string, unknown>>): string {
+  return weeks.map((w) => {
+    const steps = Array.isArray(w.presentation) ? (w.presentation as Array<Record<string, unknown>>) : []
+    return [
+      `## Week ${w.week}`,
+      `- **Topic:** ${Array.isArray(w.topics) ? (w.topics as string[]).join(', ') : ''}`,
+      `- **Performance Objectives:** ${w.performanceObjectives || ''}`,
+      `- **Previous Knowledge:** ${w.previousKnowledge || ''}`,
+      `- **Instructional Materials:** ${w.instructionalMaterials || ''}`,
+      '- **Lesson Presentation:**',
+      ...steps.map((s) => `  ${s.step}. **${s.title}** - ${s.content}`),
+      `- **Evaluation:** ${w.evaluation || ''}`,
+      `- **Assignment:** ${w.assignment || ''}`,
+    ].join('\n')
+  }).join('\n\n')
+}
+
+/** Pull the outermost {...} or [...] out of a noisy string (brace-depth salvage) */
+function salvageJson(raw: string): string | null {
+  const start = raw.search(/[{\[]/)
+  if (start < 0) return null
+  const open = raw[start]
+  const close = open === '{' ? '}' : ']'
+  let depth = 0
+  let inStr = false
+  let esc = false
+  for (let i = start; i < raw.length; i++) {
+    const ch = raw[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (ch === '\\') esc = true
+      else if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '"') inStr = true
+    else if (ch === open) depth++
+    else if (ch === close) {
+      depth--
+      if (depth === 0) return raw.slice(start, i + 1)
+    }
+  }
+  return null
+}
+
+/** Shape ANY model output into clean markdown - JSON, fenced code or plain text */
+function finalizeGenerated(raw: string): string {
+  let text = raw.trim()
+  if (!text) return ''
+  // strip markdown fences the model may add despite instructions
+  text = text.replace(/^```[a-zA-Z]*\s*\n?/, '').replace(/\n?```\s*$/, '').trim()
+
+  const candidate = text.startsWith('{') || text.startsWith('[') ? text : (salvageJson(text) || '')
+  if (candidate) {
+    try {
+      const parsed = JSON.parse(candidate)
+      if (parsed && typeof parsed === 'object') {
+        if (Array.isArray(parsed.weeks) && parsed.weeks.length > 0) return weeksToMarkdown(parsed.weeks)
+        if (Array.isArray(parsed)) {
+          // array of week objects without a wrapper
+          return weeksToMarkdown(parsed as Array<Record<string, unknown>>)
+        }
+        // generic object - render key: value lines
+        return Object.entries(parsed as Record<string, unknown>)
+          .map(([k, v]) => {
+            const val = typeof v === 'string' ? v : Array.isArray(v)
+              ? (v as unknown[]).map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join('\n  ')
+              : JSON.stringify(v, null, 2)
+            return `**${k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase())}:** ${val}`
+          })
+          .join('\n\n')
+      }
+    } catch {
+      // not valid JSON - fall through to markdown
+    }
+  }
+  return text
+}
+
+// --- Main Component -----------------------------------
 export function TeacherAiAssistant() {
   const { user, tenant } = useAppStore()
   const primaryColor = tenant?.primaryColor || '#821329'
@@ -195,16 +278,16 @@ export function TeacherAiAssistant() {
   // A29: load the school's existing subjects + classes once on mount
   useEffect(() => {
     let cancelled = false
-      ; (async () => {
-        try {
-          const [subsRes, clsRes] = await Promise.all([fetch('/api/subjects'), fetch('/api/classes')])
-          const subs = await subsRes.json()
-          const cls = await clsRes.json()
-          if (cancelled) return
-          setSubjectOptions((subs?.data ?? subs ?? []).map((s: { name: string }) => s.name).filter(Boolean))
-          setClassOptions((cls?.data ?? cls ?? []).map((c: { title: string }) => c.title).filter(Boolean))
-        } catch { /* silent — dropdowns stay empty and helper text guides the user */ }
-      })()
+    ;(async () => {
+      try {
+        const [subsRes, clsRes] = await Promise.all([fetch('/api/subjects'), fetch('/api/classes')])
+        const subs = await subsRes.json()
+        const cls = await clsRes.json()
+        if (cancelled) return
+        setSubjectOptions((subs?.data ?? subs ?? []).map((s: { name: string }) => s.name).filter(Boolean))
+        setClassOptions((cls?.data ?? cls ?? []).map((c: { title: string }) => c.title).filter(Boolean))
+      } catch { /* silent - dropdowns stay empty and helper text guides the user */ }
+    })()
     return () => { cancelled = true }
   }, [])
 
@@ -236,8 +319,13 @@ export function TeacherAiAssistant() {
       if (!reader) throw new Error('No response stream')
 
       // The API streams NDJSON control lines (meta/status/data) mixed with raw
-      // content text. Only content lines belong in the lesson note.
+      // content text. Content accumulates in `raw`; if the model STILL returns
+      // JSON despite instructions we hide the raw code and pretty-render it at
+      // the end - the teacher must never see source code (A28 fix).
       let buffer = ''
+      let raw = ''
+      let jsonMode = false
+      let sawContent = false
       const handleLine = (rawLine: string) => {
         const line = rawLine.trim()
         if (!line) return
@@ -250,29 +338,29 @@ export function TeacherAiAssistant() {
             } else if (parsed.type === 'status') {
               setGenStatus(parsed.message || '')
             } else if (parsed.type === 'data' && parsed.content?.weeks) {
-              // Offline template fallback — render the weeks as readable markdown
-              const md = (parsed.content.weeks as Array<Record<string, unknown>>).map((w) => {
-                const steps = Array.isArray(w.presentation) ? (w.presentation as Array<Record<string, unknown>>) : []
-                return [
-                  `## Week ${w.week}`,
-                  `- **Topic:** ${Array.isArray(w.topics) ? (w.topics as string[]).join(', ') : ''}`,
-                  `- **Performance Objectives:** ${w.performanceObjectives || ''}`,
-                  `- **Previous Knowledge:** ${w.previousKnowledge || ''}`,
-                  `- **Instructional Materials:** ${w.instructionalMaterials || ''}`,
-                  '- **Lesson Presentation:**',
-                  ...steps.map((s) => `  ${s.step}. **${s.title}** — ${s.content}`),
-                  `- **Evaluation:** ${w.evaluation || ''}`,
-                  `- **Assignment:** ${w.assignment || ''}`,
-                ].join('\n')
-              }).join('\n\n')
-              setGeneratedContent((prev) => prev + md + '\n')
+              // Offline template fallback - render the weeks as readable markdown
+              setGeneratedContent((prev) => prev + weeksToMarkdown(parsed.content.weeks as Array<Record<string, unknown>>) + '\n')
             }
           } catch {
-            setGeneratedContent((prev) => prev + line + '\n')
+            // a content chunk that happens to start with '{' - keep it in raw
+            raw += (raw ? '\n' : '') + line
           }
           return
         }
-        setGeneratedContent((prev) => prev + line + '\n')
+        // content line
+        if (!sawContent) {
+          sawContent = true
+          if (line.startsWith('{') || line.startsWith('```') || line.startsWith('[')) jsonMode = true
+        }
+        // A30-B2 - never display raw markdown fence lines (the server strips
+        // them too; this is belt-and-braces for cached/older responses)
+        if (/^\s*```/.test(line)) return
+        raw += (raw ? '\n' : '') + line
+        if (jsonMode) {
+          setGenStatus(`Writing your document... ${(raw.length / 1000).toFixed(1)}k characters`)
+        } else {
+          setGeneratedContent((prev) => prev + line + '\n')
+        }
       }
 
       while (true) {
@@ -284,6 +372,10 @@ export function TeacherAiAssistant() {
         for (const line of lines) handleLine(line)
       }
       if (buffer.trim()) handleLine(buffer)
+
+      // A28 - replace whatever streamed with the cleaned, readable document
+      const finalText = finalizeGenerated(raw)
+      if (finalText) setGeneratedContent(finalText)
       setGenStatus('')
       toast.success('Content generated!')
       fetchDailyUsage()
@@ -387,7 +479,7 @@ export function TeacherAiAssistant() {
     try { return new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) } catch { return d }
   }
 
-  // ─── View single resource ──────────────────────────
+  // --- View single resource --------------------------
   if (viewingResource) {
     return (
       <div className="space-y-4 p-3 sm:p-6">
@@ -424,7 +516,7 @@ export function TeacherAiAssistant() {
     )
   }
 
-  // ─── Main layout ───────────────────────────────────
+  // --- Main layout -----------------------------------
   return (
     <div className="space-y-4 sm:space-y-6 p-3 sm:p-6">
       {/* Header */}
@@ -447,8 +539,8 @@ export function TeacherAiAssistant() {
           </TabsList>
         </div>
 
-        {/* ─── Create Tab ──────────────────────────────── */}
-        {/* ─── Syllabus Tab ──────────────────────────── */}
+        {/* --- Create Tab -------------------------------- */}
+        {/* --- Syllabus Tab ---------------------------- */}
         <TabsContent value="syllabus" className="space-y-4 sm:space-y-6">
           <SyllabusGenerator dailyLimit={dailyLimit} dailyUsed={dailyUsed} subjects={subjectOptions} classes={classOptions} />
         </TabsContent>
@@ -475,7 +567,7 @@ export function TeacherAiAssistant() {
                     <SelectContent>
                       {subjectOptions.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
                       {subjectOptions.length === 0 && (
-                        <div className="px-3 py-2 text-xs text-muted-foreground">No subjects added yet — add them under Subjects first.</div>
+                        <div className="px-3 py-2 text-xs text-muted-foreground">No subjects added yet - add them under Subjects first.</div>
                       )}
                     </SelectContent>
                   </Select>
@@ -494,7 +586,7 @@ export function TeacherAiAssistant() {
                     <SelectContent>
                       {classOptions.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
                       {classOptions.length === 0 && (
-                        <div className="px-3 py-2 text-xs text-muted-foreground">No classes added yet — add them under Classes first.</div>
+                        <div className="px-3 py-2 text-xs text-muted-foreground">No classes added yet - add them under Classes first.</div>
                       )}
                     </SelectContent>
                   </Select>
@@ -596,7 +688,7 @@ export function TeacherAiAssistant() {
           </div>
         </TabsContent>
 
-        {/* ─── My Resources Tab ────────────────────────── */}
+        {/* --- My Resources Tab -------------------------- */}
         <TabsContent value="my-resources">
           {loadingResources ? (
             <div className="grid gap-3">
@@ -641,7 +733,7 @@ export function TeacherAiAssistant() {
           )}
         </TabsContent>
 
-        {/* ─── School Library Tab ──────────────────────── */}
+        {/* --- School Library Tab ------------------------ */}
         <TabsContent value="library">
           {loadingLibrary ? (
             <div className="grid gap-3">
@@ -678,7 +770,7 @@ export function TeacherAiAssistant() {
           )}
         </TabsContent>
 
-        {/* ─── Leaderboard Tab ─────────────────────────── */}
+        {/* --- Leaderboard Tab --------------------------- */}
         <TabsContent value="leaderboard">
           <Card>
             <CardHeader>
@@ -760,7 +852,7 @@ export function TeacherAiAssistant() {
   )
 }
 
-// ─── Save Icon (lucide fallback) ──────────────────────
+// --- Save Icon (lucide fallback) ----------------------
 function SaveIcon({ className }: { className?: string }) {
   return (
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>

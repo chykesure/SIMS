@@ -3,7 +3,7 @@
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getTenantId, getUserId, isStaffRole, jsonError, classRoster } from "@/lib/attendance";
+import { getTenantId, getUserId, isStaffRole, isAdminRole, jsonError, classRoster } from "@/lib/attendance";
 
 export async function GET(
   request: Request,
@@ -83,6 +83,12 @@ export async function DELETE(
 
     const user = userId ? await db.user.findFirst({ where: { id: userId, tenantId } }) : null;
     if (!user || !isStaffRole(user.role)) return jsonError("Access denied", 403);
+
+    // A30-B2 (#5a) — deleting a register (and all its marks) is admin-only.
+    // Teachers must keep attendance history intact for the school.
+    if (!isAdminRole(user.role)) {
+      return jsonError("Deleting registers is restricted to the school admin.", 403);
+    }
 
     const session = await db.attendanceSession.findFirst({
       where: { id, tenantId },

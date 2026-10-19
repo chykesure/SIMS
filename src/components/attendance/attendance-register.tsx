@@ -1,10 +1,11 @@
 // src/components/attendance/attendance-register.tsx
-// Take Attendance — manual class register (daily or per-period)
+// Take Attendance - manual class register (daily or per-period)
 
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { useAppStore } from "@/store/index";
 import { Loader2, Save, Lock, LockOpen, CheckCheck, Search, Users, Eraser, Trash2 } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
@@ -39,6 +40,12 @@ interface SessionInfo {
 const ALL: Status[] = ["PRESENT", "ABSENT", "LATE", "EXCUSED"];
 
 export function RegisterTab({ classes, onSaved }: { classes: string[]; onSaved: () => void }) {
+  const { user } = useAppStore();
+  // A30-B2 (#5a) - only admins/principals see the delete-register button;
+  // the API denies teachers regardless.
+  const canDeleteRegisters = !["teacher", "class_teacher", "subject_teacher", "staff"].includes(
+    (user?.role || "").toLowerCase()
+  );
   const [klass, setKlass] = useState("");
   const [subject, setSubject] = useState("");
   const [period, setPeriod] = useState("");
@@ -69,7 +76,7 @@ export function RegisterTab({ classes, onSaved }: { classes: string[]; onSaved: 
         ).sort((a, b) => a.localeCompare(b));
         if (!cancelled) setSubjects(names);
       } catch {
-        // non-fatal — the teacher can still take a daily register without a subject
+        // non-fatal - the teacher can still take a daily register without a subject
       } finally {
         if (!cancelled) setSubjectsLoading(false);
       }
@@ -125,7 +132,7 @@ export function RegisterTab({ classes, onSaved }: { classes: string[]; onSaved: 
   const deleteRegister = async () => {
     if (!session) return;
     const ok = window.confirm(
-      `Delete this register and ALL its marks?\n\n${session.class} — ${session.subject || "Daily register"} — ${session.date}\n\nThis cannot be undone.`
+      `Delete this register and ALL its marks?\n\n${session.class} - ${session.subject || "Daily register"} - ${session.date}\n\nThis cannot be undone.`
     );
     if (!ok) return;
     try {
@@ -226,7 +233,7 @@ export function RegisterTab({ classes, onSaved }: { classes: string[]; onSaved: 
               </Select>
               {!subjectsLoading && subjects.length === 0 && (
                 <p className="text-xs text-muted-foreground">
-                  No subjects found — add subjects in the Subjects module first.
+                  No subjects found - add subjects in the Subjects module first.
                 </p>
               )}
             </div>
@@ -250,23 +257,25 @@ export function RegisterTab({ classes, onSaved }: { classes: string[]; onSaved: 
         <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
           <div>
             <p className="text-sm font-semibold">
-              {session.class} — {session.subject || "Daily register"}{session.period ? ` · Period ${session.period}` : ""}
+              {session.class} - {session.subject || "Daily register"}{session.period ? ` | Period ${session.period}` : ""}
             </p>
             <p className="text-xs text-muted-foreground">
               {new Date(`${session.date}T00:00:00`).toLocaleDateString("en-NG", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
-              {" · "}{presentCount}/{roster.length} present
+              {" | "}{presentCount}/{roster.length} present
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-red-600 hover:text-red-700 hover:bg-red-50"
-              onClick={deleteRegister}
-              title="Delete this register and all its marks"
-            >
-              <Trash2 className="size-4" />
-            </Button>
+            {canDeleteRegisters && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                onClick={deleteRegister}
+                title="Delete this register and all its marks"
+              >
+                <Trash2 className="size-4" />
+              </Button>
+            )}
             <Badge variant="outline" className={session.status === "ACTIVE" ? "bg-emerald-50 text-emerald-700" : "bg-slate-50 text-slate-600"}>
               {session.status === "ACTIVE" ? "Active" : "Closed"}
             </Badge>
@@ -356,9 +365,10 @@ export function RegisterTab({ classes, onSaved }: { classes: string[]; onSaved: 
                                 return next;
                               })
                             }
-                            className={`rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${active ? meta.className : "bg-white text-muted-foreground hover:bg-muted"
-                              }`}
-                            title={meta.label}
+                            className={`rounded-md border px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                              active ? meta.className : "bg-white text-muted-foreground hover:bg-muted"
+                            }`}
+                            title={active ? `Unmark ${meta.label}` : meta.label}
                           >
                             {meta.short}
                           </button>

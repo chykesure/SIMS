@@ -272,6 +272,11 @@ export async function PUT(request: Request) {
         lga: data.lga,
         homeAddress: data.homeAddress,
         imageUrl: data.imageUrl,
+        resultAccess: data.resultAccess,
+        // A30-B2 — student portal login toggle (only the two valid values pass through)
+        ...(data.portalAccess === "allowed" || data.portalAccess === "blocked"
+          ? { portalAccess: data.portalAccess }
+          : {}),
       },
     });
 
@@ -303,6 +308,24 @@ export async function DELETE(request: Request) {
       return NextResponse.json(
         { success: false, message: "Student id is required" },
         { status: 400 }
+      );
+    }
+
+    // A30-B2 (#5a) — deleting students is an ADMIN-only action.
+    // Teachers / class teachers / subject teachers / generic staff are denied.
+    const actorId = request.headers.get("x-user-id") || "";
+    const actor = actorId ? await db.user.findFirst({ where: { id: actorId, tenantId } }) : null;
+    if (!actor) {
+      return NextResponse.json(
+        { success: false, message: "Not authenticated" },
+        { status: 401 }
+      );
+    }
+    const actorRole = (actor.role || "").toUpperCase();
+    if (["TEACHER", "CLASS_TEACHER", "SUBJECT_TEACHER", "STAFF"].includes(actorRole)) {
+      return NextResponse.json(
+        { success: false, message: "Only the school admin can delete student records." },
+        { status: 403 }
       );
     }
 

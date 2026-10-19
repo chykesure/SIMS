@@ -481,7 +481,8 @@ export function CbtRunner({
                 </div>
               ) : (
                 <RadioGroup
-                  value={answers[item.id] !== undefined ? String(answers[item.id]) : undefined}
+                  key={item.id}
+                  value={answers[item.id] !== undefined ? String(answers[item.id]) : ""}
                   onValueChange={(v) => pickAnswer(item.id, Number(v))}
                   className="gap-2.5"
                 >

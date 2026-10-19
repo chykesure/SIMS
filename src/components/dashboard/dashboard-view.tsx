@@ -173,6 +173,29 @@ export default function DashboardView() {
         for (const c of counts) {
           countsMap[c.key] = c.count;
         }
+        // A30 — Teachers count: union of Teacher profiles + teacher-role User
+        // accounts that have no linked profile (school created only login
+        // accounts). No double counting via teacherId.
+        try {
+          const usersRes = await fetch("/api/users");
+          const profRes = await fetch("/api/teachers");
+          if (usersRes.ok && profRes.ok) {
+            const users = await usersRes.json();
+            const profJson = await profRes.json();
+            const profiles = (profJson?.data ?? profJson ?? []) as { id: string }[];
+            const profileIds = new Set(profiles.map((t) => t.id));
+            const TEACHER_ROLES = ["TEACHER", "CLASS_TEACHER", "SUBJECT_TEACHER", "STAFF", "PRINCIPAL"];
+            const extra = (Array.isArray(users) ? users : []).filter(
+              (u: { role?: string; teacherId?: string | null }) =>
+                TEACHER_ROLES.includes((u.role || "").toUpperCase()) &&
+                (!u.teacherId || !profileIds.has(u.teacherId))
+            ).length;
+            countsMap.teachers = profileIds.size + extra;
+          }
+        } catch {
+          // keep the profile-only count on failure
+        }
+
         setStatCounts(countsMap);
 
         // Generate class distribution data
@@ -294,25 +317,25 @@ export default function DashboardView() {
           {loading
             ? Array.from({ length: 6 }).map((_, i) => <QuickActionSkeleton key={i} />)
             : quickActions.map((action) => {
-                const Icon = action.icon;
-                return (
-                  <button
-                    key={action.page}
-                    onClick={() => navigate(action.page)}
-                    className={cn(
-                      "flex flex-col items-center gap-1.5 rounded-xl p-2.5 transition-all duration-150 sm:gap-2 sm:p-3 active:scale-95",
-                      action.bg
-                    )}
-                  >
-                    <div className={cn("flex h-9 w-9 items-center justify-center rounded-xl sm:h-10 sm:w-10", action.bg)}>
-                      <Icon className={cn("h-4 w-4 sm:h-5 sm:w-5", action.color)} />
-                    </div>
-                    <span className="text-[11px] font-medium text-muted-foreground leading-tight sm:text-xs">
-                      {action.label}
-                    </span>
-                  </button>
-                );
-              })}
+              const Icon = action.icon;
+              return (
+                <button
+                  key={action.page}
+                  onClick={() => navigate(action.page)}
+                  className={cn(
+                    "flex flex-col items-center gap-1.5 rounded-xl p-2.5 transition-all duration-150 sm:gap-2 sm:p-3 active:scale-95",
+                    action.bg
+                  )}
+                >
+                  <div className={cn("flex h-9 w-9 items-center justify-center rounded-xl sm:h-10 sm:w-10", action.bg)}>
+                    <Icon className={cn("h-4 w-4 sm:h-5 sm:w-5", action.color)} />
+                  </div>
+                  <span className="text-[11px] font-medium text-muted-foreground leading-tight sm:text-xs">
+                    {action.label}
+                  </span>
+                </button>
+              );
+            })}
         </div>
       </div>
 
@@ -323,25 +346,25 @@ export default function DashboardView() {
         {loading
           ? Array.from({ length: 4 }).map((_, i) => <StatCardSkeleton key={i} />)
           : statCards.map((card) => {
-              const Icon = card.icon;
-              const count = statCounts[card.key] ?? 0;
-              return (
-                <Card key={card.key} className="border-0 shadow-sm hover:shadow-md transition-shadow duration-200">
-                  <CardContent className="p-4 md:p-5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-xs text-muted-foreground sm:text-sm">{card.label}</p>
-                        <p className="mt-1 text-2xl font-bold tracking-tight md:text-3xl">{count}</p>
-                        <p className="mt-0.5 text-[11px] text-muted-foreground sm:text-xs">{card.description}</p>
-                      </div>
-                      <div className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-xl sm:h-10 sm:w-10", card.lightBg)}>
-                        <Icon className={cn("h-4 w-4 sm:h-5 sm:w-5", card.textColor)} />
-                      </div>
+            const Icon = card.icon;
+            const count = statCounts[card.key] ?? 0;
+            return (
+              <Card key={card.key} className="border-0 shadow-sm hover:shadow-md transition-shadow duration-200">
+                <CardContent className="p-4 md:p-5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs text-muted-foreground sm:text-sm">{card.label}</p>
+                      <p className="mt-1 text-2xl font-bold tracking-tight md:text-3xl">{count}</p>
+                      <p className="mt-0.5 text-[11px] text-muted-foreground sm:text-xs">{card.description}</p>
                     </div>
-                  </CardContent>
-                </Card>
-              );
-            })}
+                    <div className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-xl sm:h-10 sm:w-10", card.lightBg)}>
+                      <Icon className={cn("h-4 w-4 sm:h-5 sm:w-5", card.textColor)} />
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
       </div>
 
       {/* ══════════════════════════════════════════

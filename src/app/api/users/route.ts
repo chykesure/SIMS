@@ -30,6 +30,7 @@ export async function GET(request: NextRequest) {
         role: true,
         imageUrl: true,
         studentId: true,
+        teacherId: true,
         createdAt: true,
         updatedAt: true,
         userRoles: {

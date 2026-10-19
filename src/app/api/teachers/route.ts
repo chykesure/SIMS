@@ -45,7 +45,7 @@ export async function POST(request: NextRequest) {
   try {
     const tenantId = getTenantId(request);
     const body = await request.json();
-    const { fullname, subject, gender, phone, email, recoveryEmail, address } = body;
+    const { fullname, subject, classes, gender, phone, email, recoveryEmail, address } = body;
 
     if (!fullname?.trim()) {
       return NextResponse.json(
@@ -68,6 +68,7 @@ export async function POST(request: NextRequest) {
         tenantId,
         fullname: fullname.trim(),
         subject: subject?.trim() || "",
+        classes: classes?.trim() || "", // A30-B2 — comma-joined class titles ("" = can mark any class)
         gender: gender?.trim() || "",
         phone: phone?.trim() || "",
         email: teacherEmail,
@@ -125,7 +126,7 @@ export async function PUT(request: NextRequest) {
   try {
     const tenantId = getTenantId(request);
     const body = await request.json();
-    const { id, fullname, subject, gender, phone, email, recoveryEmail, address, active } = body;
+    const { id, fullname, subject, classes, gender, phone, email, recoveryEmail, address, active } = body;
 
     if (!id?.trim()) {
       return NextResponse.json(
@@ -147,6 +148,7 @@ export async function PUT(request: NextRequest) {
       data: {
         fullname: fullname?.trim() ?? existing.fullname,
         subject: subject?.trim() ?? existing.subject,
+        classes: classes?.trim() ?? existing.classes, // A30-B2 — teacher's classes for attendance restriction
         gender: gender?.trim() ?? existing.gender,
         phone: phone?.trim() ?? existing.phone,
         email: email?.trim() ?? existing.email,

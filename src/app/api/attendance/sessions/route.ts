@@ -3,7 +3,7 @@
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { getTenantId, getUserId, isStaffRole, jsonError } from "@/lib/attendance";
+import { getTenantId, getUserId, isStaffRole, loadTeacherClasses, classAllowed, jsonError } from "@/lib/attendance";
 
 export async function GET(request: Request) {
   try {
@@ -77,6 +77,16 @@ export async function POST(request: Request) {
     const { class: klass, subject, period, date, mode } = body;
 
     if (!klass?.trim()) return jsonError("Class is required");
+
+    // A30-B2 (#5b) — a teacher with configured Classes may only open registers
+    // for their own classes. Admins and teachers with no classes set pass.
+    const allowedClasses = await loadTeacherClasses(tenantId, userId);
+    if (!classAllowed(allowedClasses, klass.trim())) {
+      return jsonError(
+        `You can only mark attendance for your own classes (${allowedClasses?.join(", ")}). Ask the admin to update your Classes in the staff record if this is wrong.`,
+        403
+      );
+    }
     const dateStr = typeof date === "string" && date ? date : new Date().toISOString().slice(0, 10);
     const dayStart = new Date(`${dateStr}T00:00:00`);
     if (isNaN(dayStart.getTime())) return jsonError("Invalid date");

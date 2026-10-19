@@ -155,6 +155,30 @@ export async function POST(request: Request) {
       );
     }
 
+    // ─── A30-B2 — Student Portal Access gate ────────────────────────────────
+    // The school admin can switch a student's portal access off (Students →
+    // portal toggle). A blocked student cannot log in at all — even with the
+    // correct regNo / default password.
+    if (isStudent && user.studentId) {
+      const studentRec = await db.student
+        .findFirst({
+          where: { id: user.studentId, tenantId: user.tenantId },
+          select: { portalAccess: true },
+        })
+        .catch(() => null);
+      if (studentRec && studentRec.portalAccess === "blocked") {
+        await loginSecurity.onFailed("Portal access disabled by school");
+        return NextResponse.json(
+          {
+            success: false,
+            message: "Your portal access has been disabled by your school. Please contact the school administrator.",
+            code: "PORTAL_ACCESS_DISABLED",
+          },
+          { status: 403 }
+        );
+      }
+    }
+
     // Fetch tenant info
     const tenant = await db.tenant.findUnique({
       where: { id: user.tenantId },

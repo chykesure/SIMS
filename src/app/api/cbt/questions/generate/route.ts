@@ -11,6 +11,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getTenantId, getUserId, isStaffRole, jsonError } from "@/lib/cbt";
 import { groqModelCandidates, openaiModelCandidates, geminiModelCandidates } from "@/lib/ai-models";
+import { difficultyCalibration, schemeBlock, type SchemeEntryLite } from "@/lib/ai-calibration";
 
 const DAILY_LIMIT = parseInt(process.env.TEACHER_DAILY_AI_LIMIT || process.env.AI_DAILY_LIMIT || "20", 10);
 const MAX_PER_BATCH = 70;   // questions per request (client picks 5..70)
@@ -227,8 +228,10 @@ function buildChunkPrompt(opts: {
   batchNo: number;
   totalBatches: number;
   avoidStems: string[];
+  schemeContext: string; // A30-B2 — AUTHORITATIVE school scheme of work ("" when none)
+  calibration: string;   // A30-B2 — age/difficulty calibration block
 }): string {
-  const { subject, classLevel, topics, difficulty, count, batchNo, totalBatches, avoidStems } = opts;
+  const { subject, classLevel, topics, difficulty, count, batchNo, totalBatches, avoidStems, schemeContext, calibration } = opts;
 
   const difficultyGuide =
     difficulty === "Easy"
@@ -257,12 +260,13 @@ function buildChunkPrompt(opts: {
 
 SUBJECT: ${subject}
 CLASS LEVEL: ${classLevel || "Senior Secondary"}
- ${topicBlock}
-DIFFICULTY: ${difficulty} — ${difficultyGuide}${batchBlock}${avoidBlock}
+ ${topicBlock}${schemeContext ? `\n\n${schemeContext}` : ""}
+DIFFICULTY: ${difficulty} — ${difficultyGuide}
+ ${calibration}${batchBlock}${avoidBlock}
 
 STRICT RULES:
 1. Questions must be ORIGINAL — never reproduce real JAMB/WAEC/NECO past questions.
-2. Align content with the NERDC Nigerian curriculum for this subject and class level.
+2. Align content with the NERDC Nigerian curriculum for this subject and class level.${schemeContext ? "\n   Where the OFFICIAL SCHEME OF WORK above is present, it is AUTHORITATIVE — every question must come from its topics, and it overrides general curriculum assumptions." : ""}
 3. Each question has exactly 4 options and exactly ONE correct answer.
 4. Distractors must be plausible and based on common student mistakes.
 5. Never use "All of the above" or "None of the above" as an option.
@@ -389,7 +393,7 @@ export async function GET() {
   return NextResponse.json(
     {
       ok: true,
-      version: "QGEN-A26",
+      version: "QGEN-A30-B2",
       message: "CBT AI question generation endpoint live. Client must POST a JSON body.",
       providers: resolveProvider().map((p) => p.name),
       dailyLimit: DAILY_LIMIT,
@@ -397,6 +401,7 @@ export async function GET() {
       chunkSize: CHUNK_SIZE,
       topicsCap: MAX_TOPICS,
       antiRepeat: "bank stems are passed to every AI call and results are deduped against the bank",
+      schemeOfWork: "topics may come from the school's Scheme of Work (api/scheme-of-work); every prompt is age-calibrated to the class level",
     },
     { headers: { "cache-control": "no-store" } }
   );
@@ -420,8 +425,49 @@ export async function POST(request: Request) {
     const count = Math.max(1, Math.min(MAX_PER_BATCH, parseInt(String(body?.count ?? "10"), 10) || 10));
 
     if (!subject) return jsonError("Subject is required");
-    const topics = parseTopics(topicRaw);
-    if (topics.length === 0) return jsonError("Enter at least one topic (one per line, or comma-separated)");
+
+    // ── A30-B2 — Scheme of Work (AUTHORITATIVE syllabus) ────────────────────
+    // Loaded for the subject + class. Used two ways:
+    //   1. when the teacher left the topic box empty, the scheme's topics
+    //      become the topic list;
+    //   2. the full scheme is always attached to every AI call as an
+    //      authoritative block the AI must obey.
+    let topics = parseTopics(topicRaw);
+    let schemeContext = "";
+    if (classLevel) {
+      const schemeRows = await db.schemeOfWork.findMany({
+        where: {
+          tenantId,
+          subject: { equals: subject, mode: "insensitive" },
+          class: { equals: classLevel, mode: "insensitive" },
+        },
+        select: { week: true, topic: true, content: true, term: true },
+        orderBy: [{ createdAt: "asc" }],
+        take: 40,
+      }).catch(() => []);
+
+      if (schemeRows.length > 0) {
+        schemeContext = schemeBlock(schemeRows as SchemeEntryLite[]);
+        if (topics.length === 0) {
+          topics = Array.from(
+            new Set(
+              schemeRows
+                .map((r) => (r.topic || "").trim())
+                .filter(Boolean)
+                .map((t) => (t.length > 120 ? `${t.slice(0, 120)}…` : t))
+            )
+          ).slice(0, MAX_TOPICS);
+        }
+      }
+    }
+
+    if (topics.length === 0) {
+      return jsonError(
+        classLevel
+          ? "Enter at least one topic (one per line, or comma-separated) — or add a Scheme of Work for this subject & class first (AI Assistant → Scheme of Work)"
+          : "Enter at least one topic (one per line, or comma-separated)"
+      );
+    }
 
     const providers = resolveProvider();
     if (providers.length === 0) {
@@ -458,6 +504,9 @@ export async function POST(request: Request) {
     const sizes = chunkSizes(count);
     const totalBatches = sizes.length;
 
+    // A30-B2 — age & difficulty calibration attached to EVERY AI call
+    const calibration = difficultyCalibration(classLevel, difficulty);
+
     // Topic assignment: with at least as many topics as batches, each batch
     // focuses on ONE topic (round-robin) so parallel batches never share a
     // topic; otherwise every batch gets the whole list.
@@ -482,6 +531,8 @@ export async function POST(request: Request) {
         batchNo: i + 1,
         totalBatches,
         avoidStems: promptStems,
+        schemeContext,
+        calibration,
       });
 
       let rawText = "";

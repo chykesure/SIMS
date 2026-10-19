@@ -56,6 +56,7 @@ interface Teacher {
   id: string;
   fullname: string;
   subject: string;
+  classes?: string; // A30-B2 - comma-joined class titles this teacher handles
   gender: string;
   phone: string;
   email: string;
@@ -65,9 +66,9 @@ interface Teacher {
   imageUrl: string;
 }
 
-// A26 — multi-select dropdown for the subjects a teacher takes.
+// A26 - multi-select dropdown for the subjects a teacher takes.
 // Selection is stored comma-joined in Teacher.subject (e.g. "Digital Technology, English")
-// — no schema change — and the CBT exam filter reads exactly this format.
+// - no schema change - and the CBT exam filter reads exactly this format.
 function SubjectMultiSelect({
   value,
   onChange,
@@ -104,7 +105,7 @@ function SubjectMultiSelect({
           title={selected.length > 0 ? selected.join(", ") : "Select subjects"}
         >
           <span className="truncate">
-            {selected.length > 0 ? selected.join(", ") : <span className="text-muted-foreground">Select subjects…</span>}
+            {selected.length > 0 ? selected.join(", ") : <span className="text-muted-foreground">Select subjects...</span>}
           </span>
           <ChevronDown className="ml-2 size-4 shrink-0 text-muted-foreground" />
         </Button>
@@ -112,7 +113,7 @@ function SubjectMultiSelect({
       <PopoverContent className="w-[320px] p-2" align="start">
         {list.length === 0 ? (
           <p className="px-2 py-3 text-sm text-muted-foreground">
-            No subjects found — add subjects first (Academics → Subjects).
+            No subjects found - add subjects first (Academics - Subjects).
           </p>
         ) : (
           <div className="max-h-56 space-y-0.5 overflow-y-auto">
@@ -134,7 +135,81 @@ function SubjectMultiSelect({
           </div>
         )}
         <p className="mt-1 border-t px-2 pt-2 text-xs text-muted-foreground">
-          Tick every subject this teacher takes — it controls which exams they see.
+          Tick every subject this teacher takes - it controls which exams they see.
+        </p>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+// A30-B2 - multi-select dropdown for the classes a teacher handles.
+// Stored comma-joined in Teacher.classes ("" = unrestricted). The attendance
+// engine reads exactly this format and blocks registers outside the list.
+function ClassesMultiSelect({
+  value,
+  onChange,
+  options,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: string[];
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = value.split(",").map((s) => s.trim()).filter(Boolean);
+
+  const toggle = (title: string) => {
+    const exists = selected.some((s) => s.toLowerCase() === title.toLowerCase());
+    const next = exists
+      ? selected.filter((s) => s.toLowerCase() !== title.toLowerCase())
+      : [...selected, title];
+    onChange(next.join(", "));
+  };
+
+  const inOptions = (s: string) => options.some((o) => o.toLowerCase() === s.toLowerCase());
+  const extras = selected.filter((s) => !inOptions(s));
+  const list = [...options, ...extras];
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          className="h-10 w-full justify-between px-3 text-left font-normal"
+          title={selected.length > 0 ? selected.join(", ") : "Select classes"}
+        >
+          <span className="truncate">
+            {selected.length > 0 ? selected.join(", ") : <span className="text-muted-foreground">Select classes...</span>}
+          </span>
+          <ChevronDown className="ml-2 size-4 shrink-0 text-muted-foreground" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-[320px] p-2" align="start">
+        {list.length === 0 ? (
+          <p className="px-2 py-3 text-sm text-muted-foreground">
+            No classes found - add classes first (Academics - Classes).
+          </p>
+        ) : (
+          <div className="max-h-56 space-y-0.5 overflow-y-auto">
+            {list.map((title) => {
+              const checked = selected.some((s) => s.toLowerCase() === title.toLowerCase());
+              return (
+                <label
+                  key={title}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm hover:bg-muted"
+                >
+                  <Checkbox checked={checked} onCheckedChange={() => toggle(title)} />
+                  <span className="truncate">{title}</span>
+                  {!inOptions(title) && (
+                    <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">custom</span>
+                  )}
+                </label>
+              );
+            })}
+          </div>
+        )}
+        <p className="mt-1 border-t px-2 pt-2 text-xs text-muted-foreground">
+          Tick every class this teacher handles - it controls which class registers they can mark. Leave empty to allow all classes.
         </p>
       </PopoverContent>
     </Popover>
@@ -167,6 +242,9 @@ interface TeacherFormProps {
   subject: string;
   setSubject: (v: string) => void;
   subjectOptions: string[];
+  classes: string;
+  setClasses: (v: string) => void;
+  classOptions: string[];
   gender: string;
   setGender: (v: string) => void;
   phone: string;
@@ -187,6 +265,9 @@ function TeacherForm({
   subject,
   setSubject,
   subjectOptions,
+  classes,
+  setClasses,
+  classOptions,
   gender,
   setGender,
   phone,
@@ -219,6 +300,17 @@ function TeacherForm({
           <Label>Subjects</Label>
           <SubjectMultiSelect value={subject} onChange={setSubject} options={subjectOptions} />
           <p className="text-xs text-muted-foreground">Tick all the subjects this teacher takes.</p>
+        </div>
+      </div>
+
+      {/* A30-B2 - Classes this teacher handles (attendance restriction) */}
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-2">
+          <Label>Classes</Label>
+          <ClassesMultiSelect value={classes} onChange={setClasses} options={classOptions} />
+          <p className="text-xs text-muted-foreground">
+            Tick every class this teacher handles - it controls which class registers they can mark. Leave empty to allow all classes.
+          </p>
         </div>
       </div>
 
@@ -316,6 +408,7 @@ export default function TeacherListView() {
   // Add form state
   const [addFullname, setAddFullname] = useState("");
   const [addSubject, setAddSubject] = useState("");
+  const [addClasses, setAddClasses] = useState(""); // A30-B2
   const [addGender, setAddGender] = useState("");
   const [addPhone, setAddPhone] = useState("");
   const [addEmail, setAddEmail] = useState("");
@@ -331,6 +424,7 @@ export default function TeacherListView() {
   // Edit form state
   const [editFullname, setEditFullname] = useState("");
   const [editSubject, setEditSubject] = useState("");
+  const [editClasses, setEditClasses] = useState(""); // A30-B2
   const [editGender, setEditGender] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [editEmail, setEditEmail] = useState("");
@@ -349,8 +443,10 @@ export default function TeacherListView() {
   const [credPassword, setCredPassword] = useState("");
   const [credUserName, setCredUserName] = useState("");
 
-  // A26 — school subjects for the teacher-subjects multi-select dropdown
+  // A26 - school subjects for the teacher-subjects multi-select dropdown
   const [subjectOptions, setSubjectOptions] = useState<string[]>([]);
+  // A30-B2 - school classes for the teacher-classes multi-select dropdown
+  const [classOptions, setClassOptions] = useState<string[]>([]);
   useEffect(() => {
     (async () => {
       try {
@@ -359,7 +455,15 @@ export default function TeacherListView() {
         const list = (json?.data ?? json ?? []) as { name: string }[];
         setSubjectOptions(list.map((s) => s.name).filter(Boolean));
       } catch {
-        // dropdown stays empty — saved subjects still render as "custom" ticks
+        // dropdown stays empty - saved subjects still render as "custom" ticks
+      }
+      try {
+        const res = await fetch("/api/classes");
+        const json = await res.json();
+        const list = (json?.data ?? json ?? []) as { title: string }[];
+        setClassOptions(list.map((c) => c.title).filter(Boolean));
+      } catch {
+        // dropdown stays empty - saved classes still render as "custom" ticks
       }
     })();
   }, []);
@@ -402,6 +506,7 @@ export default function TeacherListView() {
   function resetAddForm() {
     setAddFullname("");
     setAddSubject("");
+    setAddClasses("");
     setAddGender("");
     setAddPhone("");
     setAddEmail("");
@@ -415,6 +520,7 @@ export default function TeacherListView() {
     setSelectedTeacher(teacher);
     setEditFullname(teacher.fullname);
     setEditSubject(teacher.subject);
+    setEditClasses(teacher.classes || "");
     setEditGender(teacher.gender);
     setEditPhone(teacher.phone);
     setEditEmail(teacher.email);
@@ -441,6 +547,7 @@ export default function TeacherListView() {
         body: JSON.stringify({
           fullname: addFullname.trim(),
           subject: addSubject.trim(),
+          classes: addClasses.trim(),
           gender: addGender,
           phone: addPhone.trim(),
           email: addEmail.trim(),
@@ -496,6 +603,7 @@ export default function TeacherListView() {
           id: selectedTeacher.id,
           fullname: editFullname.trim(),
           subject: editSubject.trim(),
+          classes: editClasses.trim(),
           gender: editGender,
           phone: editPhone.trim(),
           email: editEmail.trim(),
@@ -637,10 +745,10 @@ export default function TeacherListView() {
                       <TableCell className="font-medium">
                         {teacher.fullname}
                       </TableCell>
-                      <TableCell>{teacher.subject || "—"}</TableCell>
-                      <TableCell>{teacher.gender || "—"}</TableCell>
+                      <TableCell>{teacher.subject || "-"}</TableCell>
+                      <TableCell>{teacher.gender || "-"}</TableCell>
                       <TableCell className="font-mono text-xs">
-                        {teacher.phone || "—"}
+                        {teacher.phone || "-"}
                       </TableCell>
                       <TableCell>
                         {teacher.active === "Yes" ? (
@@ -829,6 +937,9 @@ export default function TeacherListView() {
               subject={addSubject}
               setSubject={setAddSubject}
               subjectOptions={subjectOptions}
+              classes={addClasses}
+              setClasses={setAddClasses}
+              classOptions={classOptions}
               gender={addGender}
               setGender={setAddGender}
               phone={addPhone}
@@ -888,6 +999,9 @@ export default function TeacherListView() {
               subject={editSubject}
               setSubject={setEditSubject}
               subjectOptions={subjectOptions}
+              classes={editClasses}
+              setClasses={setEditClasses}
+              classOptions={classOptions}
               gender={editGender}
               setGender={setEditGender}
               phone={editPhone}

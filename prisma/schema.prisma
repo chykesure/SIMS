@@ -60,6 +60,30 @@ enum AttendanceSessionStatus {
   CLOSED
 }
 
+// A30-B2 - user-defined Scheme of Work: the school (admin or teacher) enters
+// topics + content per subject/class/week. The CBT AI question generator treats
+// these entries as the AUTHORITATIVE syllabus and calibrates difficulty to the
+// class level - AI never invents its own syllabus anymore.
+model SchemeOfWork {
+  id            String   @id @default(cuid())
+  tenantId      String
+  subject       String                    // Subject name (plain string, like CbtQuestion.subject)
+  class         String                    // Class title (plain string, like Student.class)
+  term          String   @default("")     // "First Term" | "Second Term" | "Third Term" | "" = all terms
+  week          String   @default("")     // "1".."13" | "" = general / not week-bound
+  topic         String
+  content       String   @default("")     // subtopics, content breakdown, objectives
+  createdById   String   @default("")     // userId of the author
+  createdByName String   @default("")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, subject, class])
+  @@index([tenantId, class, term])
+}
+
 model Tenant {
   id              String   @id @default(cuid())
   name            String
@@ -88,6 +112,7 @@ model Tenant {
   userRoles        UserRole[]
   students         Student[]
   teachers         Teacher[]
+  schemeOfWorks    SchemeOfWork[]
   subjects         Subject[]
   classes          Class[]
   sessions         Session[]
@@ -228,6 +253,7 @@ model Student {
   dateOfBirth    String   @default("")
   class          String
   classRef       String   @default("")
+  resultAccess   String   @default("auto") // auto = blocked when owing fees | allowed = always | blocked = never
   basic          String   @default("")
   department     String   @default("")
   parentNo       String   @default("")
@@ -235,6 +261,7 @@ model Student {
   lga            String   @default("")
   homeAddress    String   @default("")
   imageUrl       String   @default("")
+  portalAccess   String   @default("allowed") // A30-B2: allowed | blocked - blocks the student portal login when "blocked"
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -256,6 +283,7 @@ model Teacher {
   active    String   @default("Yes")
   imageUrl  String   @default("")
   recoveryEmail String   @default("")
+  classes   String   @default("") // A30-B2: comma-joined class titles this teacher handles ("" = allowed to mark ANY class - fail-open)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -754,7 +782,7 @@ model Assignment {
   dueTime       String   @default("")
   maxScore      Int      @default(100)
   status        String   @default("active")
-  attachmentUrl String   @default("")   // ← ADD THIS LINE
+  attachmentUrl String   @default("")   // <- ADD THIS LINE
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -886,7 +914,7 @@ model SubscriptionPlan {
   updatedAt    DateTime @updatedAt
 }
 
-// ─── Previous Term Scores (for schools starting mid-session) ────────────────
+// --- Previous Term Scores (for schools starting mid-session) ----------------
 // Allows teachers to manually enter student scores from terms before they
 // started using SIMS, so cumulative averages are accurate.
 
@@ -1021,7 +1049,7 @@ model CbtQuestion {
   type         CbtQuestionType @default(MCQ)
   text         String
   image        String  @default("")   // optional image (future: image-based questions)
-  options      Json            // ["2", "4", "6", "8"] — TRUE_FALSE uses ["True", "False"]
+  options      Json            // ["2", "4", "6", "8"] - TRUE_FALSE uses ["True", "False"]
   correctIndex Int             // 0-based index into options
   marks        Int     @default(1)
   modelAnswer  String  @default("")   // THEORY questions: expected answer / marking guide for the teacher
@@ -1054,8 +1082,8 @@ model CbtExam {
   startsAt         DateTime
   endsAt           DateTime
   status           CbtExamStatus @default(DRAFT)
-  assessmentType   String  @default("") // "", "CA1", "CA2", "CA3", "EXAM" — maps score into the matching ExamScore column (from School Settings CA Assessment)
-  showResultToStudent Boolean @default(false) // when false, students never see their score — admin pushes to results instead
+  assessmentType   String  @default("") // "", "CA1", "CA2", "CA3", "EXAM" - maps score into the matching ExamScore column (from School Settings CA Assessment)
+  showResultToStudent Boolean @default(false) // when false, students never see their score - admin pushes to results instead
   createdBy        String @default("")
   createdByName    String @default("")
   createdAt        DateTime @default(now())
@@ -1095,14 +1123,16 @@ model CbtAttempt {
   paper         Json                   // served questions WITHOUT answers: [{ id, text, type, options[], marks }]
   answerKey     Json                   // server-only: { [questionId]: { correctIndex, marks } }
   startedAt     DateTime @default(now())
-  deadlineAt    DateTime?              // legacy absolute cap — kept for old rows; new attempts use the pausable remainingSeconds clock
-  lastActiveAt  DateTime @default(now()) // last server-confirmed activity — the clock only runs between confirmed pings, so offline/logout = paused
+  deadlineAt    DateTime?              // legacy absolute cap - kept for old rows; new attempts use the pausable remainingSeconds clock
+  lastActiveAt  DateTime @default(now()) // last server-confirmed activity - the clock only runs between confirmed pings, so offline/logout = paused
   remainingSeconds Int    @default(0)     // server-tracked remaining time (pausable countdown)
   submittedAt   DateTime?
   status        CbtAttemptStatus @default(IN_PROGRESS)
   autoSubmitted Boolean  @default(false)
   score         Float  @default(0)
   totalMarks    Float  @default(0)
+  // A28 - theory (essay) grading: null = theory not yet graded by a teacher
+  // (or the paper has no theory). Set to the awarded theory marks once graded.
   theoryAwarded Float?
 
   tenant  Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)

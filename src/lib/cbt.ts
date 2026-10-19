@@ -12,12 +12,10 @@ import type { CbtAnswer, CbtAttempt, CbtExam, Prisma } from "@prisma/client";
 
 // ============================================================
 // RESULTS SYNC — pipe graded CBT scores into ExamScore so they
-// appear on the broadsheet / report card. The target column +
-// max mark come from School Settings (CA Assessment settings):
-// CA1 -> firstCa, CA2 -> secondCa, CA3 -> thirdCa, EXAM -> exam.
-// IMPORTANT: this only happens through the MANUAL trigger
-// ("Push scores to Results" in the Submissions tab) — submission
-// itself never writes into the results sheet.
+// appear on the broadsheet / report card automatically.
+// The target column + max mark come from School Settings
+// (CA Assessment settings): CA1 -> firstCa, CA2 -> secondCa,
+// CA3 -> thirdCa, EXAM -> exam.
 // ============================================================
 
 export function getTenantId(request: Request): string {
@@ -47,8 +45,8 @@ export function shuffle<T>(arr: T[]): T[] {
 export interface PaperItem {
   id: string;
   text: string;
-  type: string;
-  options: string[];
+  type: string; // "MCQ" | "TRUE_FALSE" | "THEORY"
+  options: string[]; // THEORY → [] (answered with typed text)
   marks: number;
   image?: string; // optional diagram / equation image (e.g. maths drawings)
 }
@@ -59,6 +57,8 @@ export type AnswerKey = Record<string, { correctIndex: number; marks: number; mo
  * Build a per-student paper from the exam's linked questions.
  * Applies: question shuffle, questionCount slice, option shuffle.
  * The answerKey maps questionId -> { correctIndex, marks } (post-shuffle options).
+ * A28 — THEORY questions carry their marking guide in the SERVER-ONLY answerKey
+ * (modelAnswer) and never in the paper the student receives.
  */
 export function buildPaper(
   exam: CbtExam,
@@ -197,6 +197,11 @@ export function parseAnswerKey(raw: Prisma.JsonValue): AnswerKey {
  * Used by the submit endpoint and by auto-close when the pausable clock runs out.
  * NOTE: scores are NOT auto-pushed into the results sheet here — teachers transfer
  * them manually via the "Push scores to Results" button (Submissions tab).
+ *
+ * A28 — papers with THEORY questions stay "awaiting theory grading":
+ * score/totalMarks hold the OBJECTIVES part only until a teacher grades the
+ * theory (theoryAwarded = null until then). The push-to-results gate blocks
+ * pending attempts, so results only ever contain fully graded papers.
  */
 export async function finalizeAttempt(
   attemptId: string,
@@ -585,6 +590,16 @@ export async function requireStudent(
 
   const student = await findStudent(tenantId, user.studentId);
   if (!student) return { ok: false, status: 404, message: "Student record not found" };
+
+  // A30-B2 — Portal Access gate: a student switched off by the admin is
+  // locked out of every student-portal API immediately (even mid-session).
+  if ((student as { portalAccess?: string }).portalAccess === "blocked") {
+    return {
+      ok: false,
+      status: 403,
+      message: "Your portal access has been disabled by your school. Please contact the school administrator.",
+    };
+  }
 
   return { ok: true, student };
 }

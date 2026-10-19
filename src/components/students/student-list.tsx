@@ -33,6 +33,7 @@ import {
   Check,
   Eye,
   EyeOff,
+  Lock,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -103,6 +104,8 @@ interface Student {
   lga: string;
   homeAddress: string;
   imageUrl: string;
+  resultAccess: string;
+  portalAccess?: string; // A30-B2 - "allowed" | "blocked"
 }
 
 interface ClassItem {
@@ -122,9 +125,9 @@ interface ImportResult {
 const BASIC_OPTIONS = ["None", "Basic7", "Basic8", "Basic9"];
 const DEPARTMENT_OPTIONS = ["None", "Science", "Art", "Commerce"];
 
-// ───────────────────────────────────────────────────
+// ---------------------------------------------------
 // RegNo Cell with Show/Copy buttons
-// ───────────────────────────────────────────────────
+// ---------------------------------------------------
 function RegNoCell({ regNo, compact = false }: { regNo: string; compact?: boolean }) {
   const [copied, setCopied] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -147,7 +150,7 @@ function RegNoCell({ regNo, compact = false }: { regNo: string; compact?: boolea
   }, [regNo]);
 
   if (!regNo) {
-    return <span className="text-xs text-muted-foreground italic">—</span>;
+    return <span className="text-xs text-muted-foreground italic">-</span>;
   }
 
   return (
@@ -211,6 +214,10 @@ function TableSkeleton({ rows = 5 }: { rows?: number }) {
 export default function StudentListView() {
   const navigate = useAppStore((s) => s.navigate);
   const { user, tenant } = useAppStore();
+  // A30-B2 (#5a) - deleting students is admin-only; teaching roles are denied
+  // in the API as well. This only hides the button in the UI.
+  const actorRoleLc = (user?.role || "").toLowerCase();
+  const canDeleteStudents = !["teacher", "class_teacher", "subject_teacher", "staff"].includes(actorRoleLc);
   const tenantId = user?.tenantId || tenant?.id || '';
 
   // Data state
@@ -252,6 +259,73 @@ export default function StudentListView() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  // Results access control (per-student)
+  const [accessTarget, setAccessTarget] = useState<Student | null>(null);
+  const [accessValue, setAccessValue] = useState("auto");
+  const [accessSaving, setAccessSaving] = useState(false);
+
+  // A30-B2 - Portal Access control (per-student login toggle)
+  const [portalTarget, setPortalTarget] = useState<Student | null>(null);
+  const [portalValue, setPortalValue] = useState("allowed");
+  const [portalSaving, setPortalSaving] = useState(false);
+
+  async function handleSaveAccess() {
+    if (!accessTarget) return;
+    setAccessSaving(true);
+    try {
+      const res = await fetch("/api/students", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: accessTarget.id, resultAccess: accessValue }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message || "Failed to update");
+      setStudents((prev) =>
+        prev.map((s) => (s.id === accessTarget.id ? { ...s, resultAccess: accessValue } : s))
+      );
+      toast.success(
+        accessValue === "allowed"
+          ? "Results always allowed for this student"
+          : accessValue === "blocked"
+            ? "Results blocked for this student"
+            : "Results access set to Auto (locked while owing)"
+      );
+      setAccessTarget(null);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to update");
+    } finally {
+      setAccessSaving(false);
+    }
+  }
+
+  // A30-B2 - save the portal access toggle
+  async function handleSavePortalAccess() {
+    if (!portalTarget) return;
+    setPortalSaving(true);
+    try {
+      const res = await fetch("/api/students", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: portalTarget.id, portalAccess: portalValue }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.message || "Failed to update");
+      setStudents((prev) =>
+        prev.map((s) => (s.id === portalTarget.id ? { ...s, portalAccess: portalValue } : s))
+      );
+      toast.success(
+        portalValue === "blocked"
+          ? "Portal access disabled - this student can no longer log in"
+          : "Portal access enabled - the student can log in again"
+      );
+      setPortalTarget(null);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to update");
+    } finally {
+      setPortalSaving(false);
+    }
+  }
+
   // Detail sheet state
   const [detailStudent, setDetailStudent] = useState<Student | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
@@ -272,11 +346,11 @@ export default function StudentListView() {
   const [deleteAllConfirmText, setDeleteAllConfirmText] = useState("");
   const [deletingAll, setDeletingAll] = useState(false);
 
-  // ─── FIXED: Client-side filtering (search + gender) ───
+  // --- FIXED: Client-side filtering (search + gender) ---
   const filteredStudents = useMemo(() => {
     let result = students;
 
-    // Client-side search filter — searches across all relevant fields
+    // Client-side search filter - searches across all relevant fields
     if (search) {
       const query = search.toLowerCase().trim();
       const terms = query.split(/\s+/);
@@ -324,7 +398,7 @@ export default function StudentListView() {
   // Check if any filters are active
   const hasActiveFilters = search || classFilter !== "all" || genderFilter !== "all" || deptFilter !== "all";
 
-  // ─── FIXED: Fetch students WITHOUT search param (search is now client-side) ───
+  // --- FIXED: Fetch students WITHOUT search param (search is now client-side) ---
   const fetchStudents = useCallback(async () => {
     setLoading(true);
     try {
@@ -364,7 +438,7 @@ export default function StudentListView() {
     fetchClasses();
   }, []);
 
-  // Debounced search — now only updates local state, does NOT re-fetch
+  // Debounced search - now only updates local state, does NOT re-fetch
   useEffect(() => {
     const timer = setTimeout(() => {
       setSearch(searchInput);
@@ -757,7 +831,7 @@ export default function StudentListView() {
 
   return (
     <div className="space-y-6">
-      {/* ─── Header ─── */}
+      {/* --- Header --- */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
           <h1 className="text-2xl font-bold tracking-tight">Student List</h1>
@@ -765,7 +839,7 @@ export default function StudentListView() {
             <Badge variant="secondary">{filteredStudents.length}</Badge>
           )}
         </div>
-        {/* ─── FIXED: Responsive action buttons ─── */}
+        {/* --- FIXED: Responsive action buttons --- */}
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
@@ -806,7 +880,7 @@ export default function StudentListView() {
             <span className="hidden sm:inline">{fixingLogins ? "Fixing..." : "Fix Logins"}</span>
           </Button>
 
-          {/* Delete All Students — Custom Confirmation */}
+          {/* Delete All Students - Custom Confirmation */}
           <AlertDialog open={deleteAllOpen} onOpenChange={setDeleteAllOpen}>
             <AlertDialogTrigger asChild>
               <Button
@@ -882,7 +956,7 @@ export default function StudentListView() {
         </div>
       </div>
 
-      {/* ─── Filters ─── */}
+      {/* --- Filters --- */}
       <div className="space-y-3">
         {/* Filter Row: Class + Gender + Search */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
@@ -939,7 +1013,7 @@ export default function StudentListView() {
             </SelectContent>
           </Select>
 
-          {/* ─── FIXED: Search box — improved placeholder, clear button, full width on mobile ─── */}
+          {/* --- FIXED: Search box - improved placeholder, clear button, full width on mobile --- */}
           <div className="relative flex-1 min-w-0">
             <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground pointer-events-none" />
             <Input
@@ -1105,7 +1179,7 @@ export default function StudentListView() {
                           </AvatarFallback>
                         </Avatar>
                       </TableCell>
-                      {/* ─── FIXED: RegNo with show/copy button ─── */}
+                      {/* --- FIXED: RegNo with show/copy button --- */}
                       <TableCell>
                         <RegNoCell regNo={student.regNo} />
                       </TableCell>
@@ -1119,7 +1193,7 @@ export default function StudentListView() {
                           {student.fullname}
                         </button>
                       </TableCell>
-                      <TableCell>{student.gender || "—"}</TableCell>
+                      <TableCell>{student.gender || "-"}</TableCell>
                       <TableCell>
                         <Badge variant="outline">{student.class}</Badge>
                       </TableCell>
@@ -1127,12 +1201,42 @@ export default function StudentListView() {
                         {student.department ? (
                           <Badge variant="secondary" className="text-[10px]">{student.department}</Badge>
                         ) : (
-                          <span className="text-muted-foreground text-xs">—</span>
+                          <span className="text-muted-foreground text-xs">-</span>
                         )}
                       </TableCell>
-                      <TableCell>{student.basic || "—"}</TableCell>
+                      <TableCell>{student.basic || "-"}</TableCell>
                       <TableCell className="text-right">
                         <div className="flex items-center justify-end gap-1">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className={`size-8 ${
+                              student.resultAccess === "blocked"
+                                ? "text-red-600"
+                                : student.resultAccess === "allowed"
+                                  ? "text-emerald-600"
+                                  : ""
+                            }`}
+                            title="Results access"
+                            onClick={() => {
+                              setAccessTarget(student);
+                              setAccessValue(student.resultAccess || "auto");
+                            }}
+                          >
+                            <Lock className="size-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className={`size-8 ${student.portalAccess === "blocked" ? "text-red-600" : "text-sky-600"}`}
+                            title="Portal access - control whether this student can log in"
+                            onClick={() => {
+                              setPortalTarget(student);
+                              setPortalValue(student.portalAccess || "allowed");
+                            }}
+                          >
+                            <KeyRound className="size-4" />
+                          </Button>
                           <Button
                             variant="ghost"
                             size="icon"
@@ -1142,6 +1246,7 @@ export default function StudentListView() {
                           >
                             <Pencil className="size-4" />
                           </Button>
+                          {canDeleteStudents && (
                           <AlertDialog open={deleteOpen && deleteId === student.id} onOpenChange={(open) => {
                             setDeleteOpen(open);
                             if (open) setDeleteId(student.id);
@@ -1182,6 +1287,7 @@ export default function StudentListView() {
                               </AlertDialogFooter>
                             </AlertDialogContent>
                           </AlertDialog>
+                          )}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -1191,7 +1297,7 @@ export default function StudentListView() {
             </CardContent>
           </Card>
 
-          {/* ─── FIXED: Mobile: Card view with RegNo button ─── */}
+          {/* --- FIXED: Mobile: Card view with RegNo button --- */}
           <div className="space-y-3 md:hidden">
             {filteredStudents.map((student, index) => (
               <Card key={student.id}>
@@ -1223,7 +1329,7 @@ export default function StudentListView() {
                             {student.fullname}
                           </h3>
                         </button>
-                        {/* ─── FIXED: RegNo with show/copy button on mobile ─── */}
+                        {/* --- FIXED: RegNo with show/copy button on mobile --- */}
                         <div className="mt-1">
                           <RegNoCell regNo={student.regNo} compact />
                         </div>
@@ -1233,11 +1339,42 @@ export default function StudentListView() {
                       <Button
                         variant="ghost"
                         size="icon"
+                        className={`size-8 ${
+                          student.resultAccess === "blocked"
+                            ? "text-red-600"
+                            : student.resultAccess === "allowed"
+                              ? "text-emerald-600"
+                              : ""
+                        }`}
+                        title="Results access"
+                        onClick={() => {
+                          setAccessTarget(student);
+                          setAccessValue(student.resultAccess || "auto");
+                        }}
+                      >
+                        <Lock className="size-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className={`size-8 ${student.portalAccess === "blocked" ? "text-red-600" : "text-sky-600"}`}
+                        title="Portal access - control whether this student can log in"
+                        onClick={() => {
+                          setPortalTarget(student);
+                          setPortalValue(student.portalAccess || "allowed");
+                        }}
+                      >
+                        <KeyRound className="size-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
                         className="size-8"
                         onClick={() => openEdit(student)}
                       >
                         <Pencil className="size-4" />
                       </Button>
+                      {canDeleteStudents && (
                       <AlertDialog open={deleteOpen && deleteId === student.id} onOpenChange={(open) => {
                         setDeleteOpen(open);
                         if (open) setDeleteId(student.id);
@@ -1277,11 +1414,12 @@ export default function StudentListView() {
                           </AlertDialogFooter>
                         </AlertDialogContent>
                       </AlertDialog>
+                      )}
                     </div>
                   </div>
                   <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                    <span>Gender: {student.gender || "—"}</span>
-                    <span>Basic: {student.basic || "—"}</span>
+                    <span>Gender: {student.gender || "-"}</span>
+                    <span>Basic: {student.basic || "-"}</span>
                   </div>
                 </CardContent>
               </Card>
@@ -1320,7 +1458,7 @@ export default function StudentListView() {
                   <h2 className="mt-4 text-xl font-bold">
                     {detailStudent.fullname}
                   </h2>
-                  {/* ─── FIXED: RegNo with copy button in detail sheet ─── */}
+                  {/* --- FIXED: RegNo with copy button in detail sheet --- */}
                   <div className="mt-1 flex items-center justify-center gap-1.5">
                     <span className="font-mono text-sm text-muted-foreground">
                       {detailStudent.regNo}
@@ -1377,22 +1515,22 @@ export default function StudentListView() {
                       <DetailItem
                         icon={<Calendar className="size-3.5" />}
                         label="Date of Birth"
-                        value={detailStudent.dateOfBirth || "—"}
+                        value={detailStudent.dateOfBirth || "-"}
                       />
                       <DetailItem
                         icon={<MapPin className="size-3.5" />}
                         label="State of Origin"
-                        value={detailStudent.stateOfOrigin || "—"}
+                        value={detailStudent.stateOfOrigin || "-"}
                       />
                       <DetailItem
                         icon={<MapPin className="size-3.5" />}
                         label="LGA"
-                        value={detailStudent.lga || "—"}
+                        value={detailStudent.lga || "-"}
                       />
                       <DetailItem
                         icon={<Home className="size-3.5" />}
                         label="Home Address"
-                        value={detailStudent.homeAddress || "—"}
+                        value={detailStudent.homeAddress || "-"}
                         fullWidth
                       />
                     </div>
@@ -1410,17 +1548,17 @@ export default function StudentListView() {
                       <DetailItem
                         icon={<Building2 className="size-3.5" />}
                         label="Class"
-                        value={detailStudent.class || "—"}
+                        value={detailStudent.class || "-"}
                       />
                       <DetailItem
                         icon={<BookOpen className="size-3.5" />}
                         label="Basic Level"
-                        value={detailStudent.basic || "—"}
+                        value={detailStudent.basic || "-"}
                       />
                       <DetailItem
                         icon={<GraduationCap className="size-3.5" />}
                         label="Department"
-                        value={detailStudent.department || "—"}
+                        value={detailStudent.department || "-"}
                       />
                     </div>
                   </div>
@@ -1437,7 +1575,7 @@ export default function StudentListView() {
                       <DetailItem
                         icon={<Phone className="size-3.5" />}
                         label="Parent Phone"
-                        value={detailStudent.parentNo || "—"}
+                        value={detailStudent.parentNo || "-"}
                       />
                     </div>
                   </div>
@@ -1985,7 +2123,7 @@ export default function StudentListView() {
                             <p className="truncate font-medium">{student.fullname}</p>
                             <p className="text-xs text-muted-foreground">
                               {student.class}
-                              {student.gender ? ` · ${student.gender}` : ""}
+                              {student.gender ? ` | ${student.gender}` : ""}
                             </p>
                           </div>
                           <Badge variant="secondary" className="shrink-0 font-mono text-xs">
@@ -2045,6 +2183,85 @@ export default function StudentListView() {
               </div>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Results access control */}
+      <Dialog open={!!accessTarget} onOpenChange={(open) => !open && setAccessTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Results Access</DialogTitle>
+            <DialogDescription>
+              Control whether <span className="font-semibold">{accessTarget?.fullname}</span> can check results on the student portal.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {[
+              { value: "auto", label: "Auto (recommended)", desc: "Results lock automatically while the student is owing fees." },
+              { value: "allowed", label: "Always allowed", desc: "Results are always visible, even with outstanding fees." },
+              { value: "blocked", label: "Always blocked", desc: "Results stay locked until you change this - regardless of fees." },
+            ].map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setAccessValue(opt.value)}
+                className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                  accessValue === opt.value ? "border-primary bg-primary/5" : "hover:bg-muted/40"
+                }`}
+              >
+                <p className="text-sm font-semibold">{opt.label}</p>
+                <p className="text-xs text-muted-foreground">{opt.desc}</p>
+              </button>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAccessTarget(null)} disabled={accessSaving}>
+              Cancel
+            </Button>
+            <Button onClick={handleSaveAccess} disabled={accessSaving}>
+              {accessSaving && <Loader2 className="size-4 animate-spin" />}
+              Save
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* A30-B2 - Portal Access control (per-student login toggle) */}
+      <Dialog open={!!portalTarget} onOpenChange={(open) => !open && setPortalTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Student Portal Access</DialogTitle>
+            <DialogDescription>
+              Control whether <span className="font-semibold">{portalTarget?.fullname}</span> can log in to the student portal at all. This is separate from results access.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {[
+              { value: "allowed", label: "Allowed (default)", desc: "The student logs in with their regNo and password as normal." },
+              { value: "blocked", label: "Blocked", desc: "The student cannot log in - even with correct credentials. Any active portal session is cut off immediately." },
+            ].map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setPortalValue(opt.value)}
+                className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                  portalValue === opt.value ? "border-primary bg-primary/5" : "hover:bg-muted/40"
+                }`}
+              >
+                <p className="text-sm font-semibold">{opt.label}</p>
+                <p className="text-xs text-muted-foreground">{opt.desc}</p>
+              </button>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPortalTarget(null)} disabled={portalSaving}>
+              Cancel
+            </Button>
+            <Button onClick={handleSavePortalAccess} disabled={portalSaving}>
+              {portalSaving && <Loader2 className="size-4 animate-spin" />}
+              Save
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

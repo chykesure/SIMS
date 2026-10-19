@@ -41,10 +41,44 @@ function resolveProvider(): { name: string; key: string }[] {
   return providers;
 }
 
+// --- A30-B2 - server-side markdown-fence stripper ---------------------------
+// The model sometimes wraps its whole reply in ``` fences even when told not
+// to. The teacher would then see raw code while streaming. Every provider
+// stream is piped through this stripper BEFORE reaching the client: fence
+// lines (```/```lang) are removed in real time, inner content is kept, and a
+// fence marker split across chunks is still caught via the pending buffer.
+class FenceStripper {
+  private pending = ""; // possibly-incomplete last line
+  private finished = false;
+
+  push(chunk: string): string {
+    if (this.finished) return chunk;
+    this.pending += chunk;
+    const lines = this.pending.split("\n");
+    this.pending = lines.pop() ?? ""; // hold the last (maybe incomplete) line
+    const kept = lines.filter((l) => !FenceStripper.isFenceLine(l));
+    return kept.length > 0 ? kept.join("\n") + "\n" : "";
+  }
+
+  flush(): string {
+    if (this.finished) return "";
+    this.finished = true;
+    const rest = this.pending;
+    this.pending = "";
+    if (!rest) return "";
+    return FenceStripper.isFenceLine(rest) ? "" : rest;
+  }
+
+  static isFenceLine(line: string): boolean {
+    return /^\s*```/.test(line);
+  }
+}
+
 async function streamGroq(
   prompt: string,
   apiKey: string,
-  controller: ReadableStreamDefaultController
+  controller: ReadableStreamDefaultController,
+  systemPrompt: string
 ): Promise<boolean> {
   const groqModel = await pickGroqModel(apiKey);
   const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -56,7 +90,7 @@ async function streamGroq(
     body: JSON.stringify({
       model: groqModel,
       messages: [
-        { role: "system", content: "You are an expert Nigerian curriculum lesson plan writer. You create detailed, NERDC-aligned lesson notes for Nigerian schools. Always respond in pure JSON format, no markdown fences." },
+        { role: "system", content: systemPrompt },
         { role: "user", content: prompt },
       ],
       temperature: 0.7,
@@ -73,6 +107,8 @@ async function streamGroq(
   const reader = res.body?.getReader();
   if (!reader) throw new Error("No response body from Groq");
 
+  const encoder = new TextEncoder();
+  const stripper = new FenceStripper(); // A30-B2 - strip ``` fences live
   const decoder = new TextDecoder();
   let buffer = "";
 
@@ -92,20 +128,24 @@ async function streamGroq(
         const parsed = JSON.parse(data);
         const content = parsed.choices?.[0]?.delta?.content || "";
         if (content) {
-          controller.enqueue(new TextEncoder().encode(content));
+          const safe = stripper.push(content);
+          if (safe) controller.enqueue(encoder.encode(safe));
         }
       } catch {
         // skip malformed chunks
       }
     }
   }
+  const tail = stripper.flush();
+  if (tail) controller.enqueue(encoder.encode(tail));
   return true;
 }
 
 async function streamOpenAI(
   prompt: string,
   apiKey: string,
-  controller: ReadableStreamDefaultController
+  controller: ReadableStreamDefaultController,
+  systemPrompt: string
 ): Promise<boolean> {
   const openaiModel = await pickOpenAIModel(apiKey);
   const res = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -117,7 +157,7 @@ async function streamOpenAI(
     body: JSON.stringify({
       model: openaiModel,
       messages: [
-        { role: "system", content: "You are an expert Nigerian curriculum lesson plan writer. You create detailed, NERDC-aligned lesson notes for Nigerian schools. Always respond in pure JSON format, no markdown fences." },
+        { role: "system", content: systemPrompt },
         { role: "user", content: prompt },
       ],
       temperature: 0.7,
@@ -134,6 +174,8 @@ async function streamOpenAI(
   const reader = res.body?.getReader();
   if (!reader) throw new Error("No response body from OpenAI");
 
+  const encoder = new TextEncoder();
+  const stripper = new FenceStripper(); // A30-B2 - strip ``` fences live
   const decoder = new TextDecoder();
   let buffer = "";
 
@@ -153,20 +195,24 @@ async function streamOpenAI(
         const parsed = JSON.parse(data);
         const content = parsed.choices?.[0]?.delta?.content || "";
         if (content) {
-          controller.enqueue(new TextEncoder().encode(content));
+          const safe = stripper.push(content);
+          if (safe) controller.enqueue(encoder.encode(safe));
         }
       } catch {
         // skip
       }
     }
   }
+  const tail = stripper.flush();
+  if (tail) controller.enqueue(encoder.encode(tail));
   return true;
 }
 
 async function streamGemini(
   prompt: string,
   apiKey: string,
-  controller: ReadableStreamDefaultController
+  controller: ReadableStreamDefaultController,
+  systemPrompt: string
 ): Promise<boolean> {
   const geminiModel = await pickGeminiModel(apiKey);
   const res = await fetch(
@@ -175,7 +221,7 @@ async function streamGemini(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
+        contents: [{ role: "user", parts: [{ text: systemPrompt + "\n\n" + prompt }] }],
         generationConfig: { temperature: 0.7, maxOutputTokens: 16000 },
       }),
     }
@@ -189,6 +235,8 @@ async function streamGemini(
   const reader = res.body?.getReader();
   if (!reader) throw new Error("No response body from Gemini");
 
+  const encoder = new TextEncoder();
+  const stripper = new FenceStripper(); // A30-B2 - strip ``` fences live
   const decoder = new TextDecoder();
   let buffer = "";
 
@@ -206,13 +254,16 @@ async function streamGemini(
         const parsed = JSON.parse(trimmed.slice(6));
         const content = parsed.candidates?.[0]?.content?.parts?.[0]?.text || "";
         if (content) {
-          controller.enqueue(new TextEncoder().encode(content));
+          const safe = stripper.push(content);
+          if (safe) controller.enqueue(encoder.encode(safe));
         }
       } catch {
         // skip
       }
     }
   }
+  const tail = stripper.flush();
+  if (tail) controller.enqueue(encoder.encode(tail));
   return true;
 }
 
@@ -321,7 +372,7 @@ export async function POST(request: Request) {
     }
 
     // Resolve the usage bucket: real Teacher id when available, otherwise the
-    // user id — so ADMIN / PRINCIPAL accounts can use the AI assistant too.
+    // user id - so ADMIN / PRINCIPAL accounts can use the AI assistant too.
     const user = await db.user.findUnique({
       where: { id: userId },
       select: { teacherId: true, role: true },
@@ -365,6 +416,10 @@ export async function POST(request: Request) {
         session || new Date().getFullYear().toString()
       );
 
+      // The 10-week path is consumed programmatically - it genuinely needs JSON
+      const lessonNotesSystem =
+        "You are an expert Nigerian curriculum lesson plan writer. You create detailed, NERDC-aligned lesson notes for Nigerian schools. Respond with pure JSON only - no markdown fences, no commentary.";
+
       const providers = resolveProvider();
 
       const stream = new ReadableStream({
@@ -396,11 +451,11 @@ export async function POST(request: Request) {
               );
 
               if (provider.name === "groq") {
-                await streamGroq(prompt, provider.key, controller);
+                await streamGroq(prompt, provider.key, controller, lessonNotesSystem);
               } else if (provider.name === "openai") {
-                await streamOpenAI(prompt, provider.key, controller);
+                await streamOpenAI(prompt, provider.key, controller, lessonNotesSystem);
               } else if (provider.name === "gemini") {
-                await streamGemini(prompt, provider.key, controller);
+                await streamGemini(prompt, provider.key, controller, lessonNotesSystem);
               }
 
               success = true;
@@ -462,7 +517,7 @@ export async function POST(request: Request) {
     }
 
     // Default: single-topic generation (lesson note or exam paper)
-    // A29-hotfix: `week` was referenced but never destructured — crashed the
+    // A29-hotfix: `week` was referenced but never destructured - crashed the
     // Create tab (lesson note / exam paper) with ReferenceError at runtime.
     const { topic, level, resourceType, week } = body;
     if (!topic) {
@@ -472,20 +527,105 @@ export async function POST(request: Request) {
       );
     }
 
-    const generalPrompt = `Write a detailed Nigerian curriculum lesson note on: "${topic}" for ${level || "secondary school"} students.
+    const isExamPaper = resourceType === "exam-paper";
+    const meta = [
+      subject ? `Subject: ${subject}` : "",
+      className ? `Class: ${className}` : "",
+      term ? `Term: ${term}` : "",
+      week ? `Week: ${week}` : "",
+    ].filter(Boolean).join(" | ");
 
-Include:
-1. Subject
-2. Topic
-3. Reference Materials
-4. Performance Objectives (at least 3)
-5. Previous Knowledge
-6. Instructional Materials
-7. Lesson Presentation (5 detailed steps: Introduction, Explanation, Demonstration, Practice, Conclusion)
-8. Evaluation (specific questions)
-9. Assignment
+    const generalPrompt = isExamPaper
+      ? `Write a complete, classroom-ready EXAM PAPER on the topic below for a Nigerian secondary school.
 
-Align with NERDC curriculum standards. Be detailed and comprehensive.`;
+ ${meta}
+TOPIC: ${topic}
+
+FORMAT the paper exactly like this (plain text with Markdown headings and bold - NOT JSON, NOT code):
+
+# ${topic || "Subject"} - Examination
+**${[subject, className].filter(Boolean).join(" | ") || "Class"}** | Time: 1 hour | Total: 70 marks
+
+## SECTION A - Objectives (30 marks)
+*Answer ALL questions. Each question carries 1 mark.*
+
+1. Question text...
+   A. option   B. option   C. option   D. option
+(repeat for 30 objective questions)
+
+## SECTION B - Theory (40 marks)
+*Answer any FOUR questions. Each question carries 10 marks.*
+
+1. (a) sub-question... (4 marks)
+   (b) sub-question... (3 marks)
+   (c) sub-question... (3 marks)
+(repeat for 4-5 theory questions with mark allocations)
+
+---
+## ANSWER KEY (for the teacher - delete before printing for students)
+**Section A:** 1. B  2. C  3. A ... (list every answer)
+**Section B:** marking guide in 2-4 bullet points per question.
+
+RULES:
+- Align every question with the NERDC (Nigerian Educational Research and Development Council) curriculum for the class level.
+- Use Nigerian contexts and examples where natural.
+- Section A must have exactly 30 objective questions worth 1 mark each (30 marks total).
+- Section B must total 40 marks with clear per-part mark allocations.
+- Distractors must be plausible; no "all of the above".
+- Difficulty should match the class level and mix recall, understanding and application.
+- Output clean Markdown ONLY. Never wrap the response in code fences. Never output JSON.`
+      : `Write a detailed Nigerian curriculum lesson note on the topic below.
+
+ ${meta}
+TOPIC: ${topic}
+
+FORMAT the lesson note exactly like this (plain text with Markdown headings and bold - NOT JSON, NOT code):
+
+# Lesson Note - ${topic}
+
+**Subject:** ${subject || "[subject]"}
+**Class:** ${className || "[class]"}
+**Term:** ${term || "[term]"}${week ? `\n**Week:** ${week}` : ""}
+**Duration:** 40 minutes
+
+## Reference Materials
+- (list real textbook titles and materials)
+
+## Performance Objectives
+By the end of the lesson, students should be able to:
+1. (specific, measurable objective)
+2. ...
+3. ...
+
+## Previous Knowledge
+(2-3 sentences on what students already know)
+
+## Instructional Materials
+- (specific teaching aids for this topic)
+
+## Lesson Presentation
+**Step 1 - Introduction (5 min):** (3-5 detailed sentences...)
+**Step 2 - Explanation (10 min):** (detailed teaching content with examples...)
+**Step 3 - Demonstration/Guided Practice (10 min):** (...)
+**Step 4 - Practice/Activity (10 min):** (...)
+**Step 5 - Conclusion/Summary (5 min):** (...)
+
+## Evaluation
+1. (specific question)
+2. (specific question)
+3. (specific question)
+
+## Assignment
+(specific homework tied to the topic)
+
+RULES:
+- Align ALL content with the NERDC (Nigerian Educational Research and Development Council) curriculum for the class level, and WAEC/NECO standards for senior classes.
+- Use Nigerian contexts and examples where natural.
+- Every presentation step needs 3-5 sentences of real teaching content - not placeholders.
+- Output clean Markdown ONLY. Never wrap the response in code fences. Never output JSON.`;
+
+    const generalSystem =
+      "You are an expert Nigerian curriculum writer. You write clean, well-structured Markdown documents for teachers - headings, bold labels, numbered lists. You NEVER output JSON and NEVER wrap your response in code fences. Never begin your reply with a code fence, and never output HTML, JavaScript or any other programming code. Your output is displayed directly to the teacher, so it must read like a finished professional document, not source code.";
 
     const providers = resolveProvider();
 
@@ -517,11 +657,11 @@ Align with NERDC curriculum standards. Be detailed and comprehensive.`;
             );
 
             if (provider.name === "groq") {
-              await streamGroq(generalPrompt, provider.key, controller);
+              await streamGroq(generalPrompt, provider.key, controller, generalSystem);
             } else if (provider.name === "openai") {
-              await streamOpenAI(generalPrompt, provider.key, controller);
+              await streamOpenAI(generalPrompt, provider.key, controller, generalSystem);
             } else if (provider.name === "gemini") {
-              await streamGemini(generalPrompt, provider.key, controller);
+              await streamGemini(generalPrompt, provider.key, controller, generalSystem);
             }
 
             success = true;
@@ -548,7 +688,7 @@ Align with NERDC curriculum standards. Be detailed and comprehensive.`;
             )
           );
           controller.enqueue(
-            encoder.encode("Unable to generate content. Please try again later.")
+            encoder.encode("Unable to generate content. Please ask your school admin to configure an AI provider key (GROQ_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY) in the .env file.")
           );
         }
 
@@ -561,10 +701,10 @@ Align with NERDC curriculum standards. Be detailed and comprehensive.`;
               teacherId,
               action: "generate",
               points: 1,
-              details: `Generated lesson note on: ${topic}`,
+              details: `Generated ${isExamPaper ? "exam paper" : "lesson note"} on: ${topic}`,
             },
           });
-        } catch { }
+        } catch {}
       },
     });
 

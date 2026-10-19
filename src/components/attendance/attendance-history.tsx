@@ -1,10 +1,11 @@
 // src/components/attendance/attendance-history.tsx
-// History & Reports — session list + per-student attendance lookup
+// History & Reports - session list + per-student attendance lookup
 
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { useAppStore } from "@/store/index";
 import { History, Search, Loader2, QrCode, PencilLine, CalendarDays, Trash2 } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
@@ -54,6 +55,11 @@ function fmtDate(value: string | Date): string {
 }
 
 export function HistoryTab({ classes }: { classes: string[] }) {
+  const { user } = useAppStore();
+  // A30-B2 (#5a) - only admins/principals can delete registers; the API denies teachers regardless.
+  const canDeleteRegisters = !["teacher", "class_teacher", "subject_teacher", "staff"].includes(
+    (user?.role || "").toLowerCase()
+  );
   const [fClass, setFClass] = useState("all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -90,7 +96,7 @@ export function HistoryTab({ classes }: { classes: string[] }) {
 
   useEffect(() => { loadSessions(); }, [loadSessions]);
 
-  // student search — debounced
+  // student search - debounced
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
     if (!lookupName.trim()) { setStudentOptions([]); return; }
@@ -112,7 +118,7 @@ export function HistoryTab({ classes }: { classes: string[] }) {
 
   const deleteSession = async (s: SessionRow) => {
     const ok = window.confirm(
-      `Delete this register and ALL its ${s.recordCount} mark(s)?\n\n${s.class} — ${s.subject || "Daily register"} — ${fmtDate(s.date)}\n\nThis cannot be undone.`
+      `Delete this register and ALL its ${s.recordCount} mark(s)?\n\n${s.class} - ${s.subject || "Daily register"} - ${fmtDate(s.date)}\n\nThis cannot be undone.`
     );
     if (!ok) return;
     setDeletingId(s.id);
@@ -194,7 +200,7 @@ export function HistoryTab({ classes }: { classes: string[] }) {
                     onClick={() => { setStudent(s); setStudentOptions([]); loadStudentHistory(s); }}
                   >
                     <span>{s.fullname}</span>
-                    <span className="text-xs text-muted-foreground">{s.regNo} · {s.class}</span>
+                    <span className="text-xs text-muted-foreground">{s.regNo} | {s.class}</span>
                   </button>
                 ))}
               </div>
@@ -232,7 +238,7 @@ export function HistoryTab({ classes }: { classes: string[] }) {
                         <div className="min-w-0">
                           <p className="truncate text-sm">
                             {r.session.subject || "Daily register"}
-                            {r.session.period ? ` · Period ${r.session.period}` : ""} — {r.session.class}
+                            {r.session.period ? ` | Period ${r.session.period}` : ""} - {r.session.class}
                           </p>
                           <p className="text-xs text-muted-foreground">{fmtDate(r.session.date)}</p>
                         </div>
@@ -285,7 +291,7 @@ export function HistoryTab({ classes }: { classes: string[] }) {
                       <TableCell className="text-sm">{fmtDate(s.date)}</TableCell>
                       <TableCell className="text-sm font-medium">{s.class}</TableCell>
                       <TableCell className="hidden text-sm md:table-cell">
-                        {s.subject || "Daily"}{s.period ? ` · P${s.period}` : ""}
+                        {s.subject || "Daily"}{s.period ? ` | P${s.period}` : ""}
                       </TableCell>
                       <TableCell className="text-center text-sm">{s.recordCount}</TableCell>
                       <TableCell className="text-center text-xs">
@@ -307,16 +313,20 @@ export function HistoryTab({ classes }: { classes: string[] }) {
                         </Badge>
                       </TableCell>
                       <TableCell>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-8 w-8 p-0 text-red-600 hover:text-red-700 hover:bg-red-50"
-                          disabled={deletingId === s.id}
-                          onClick={() => deleteSession(s)}
-                          title="Delete register and all its marks"
-                        >
-                          {deletingId === s.id ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                        </Button>
+                        {canDeleteRegisters ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 w-8 p-0 text-red-600 hover:text-red-700 hover:bg-red-50"
+                            disabled={deletingId === s.id}
+                            onClick={() => deleteSession(s)}
+                            title="Delete register and all its marks"
+                          >
+                            {deletingId === s.id ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
+                          </Button>
+                        ) : (
+                          <span className="text-xs text-muted-foreground" title="Only the school admin can delete registers">-</span>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}

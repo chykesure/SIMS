@@ -1,11 +1,14 @@
 // src/components/attendance/attendance-view.tsx
-// Attendance module — teacher/admin shell: Dashboard, Take Attendance, QR Attendance, History
+// Attendance module - teacher/admin shell: Dashboard, Take Attendance, QR Attendance, History
+// A30-B2 - teachers with configured Classes only see their own classes here;
+// register deletion is hidden for teaching roles (#5a) and enforced in the API.
 
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { toast } from "sonner";
+import { useAppStore } from "@/store/index";
 import {
   ClipboardCheck, RefreshCw, CheckCircle2, XCircle, Clock3, HelpCircle, UserX,
   QrCode, CalendarDays, History, PencilLine, Loader2,
@@ -91,7 +94,7 @@ function DashboardTab({ data, loading }: { data: DashboardData | null; loading: 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="border shadow-sm">
           <CardContent className="p-5">
-            <h3 className="mb-3 text-sm font-semibold">Class attendance — {data.date}</h3>
+            <h3 className="mb-3 text-sm font-semibold">Class attendance - {data.date}</h3>
             {data.byClass.length === 0 ? (
               <p className="py-8 text-center text-sm text-muted-foreground">
                 No registers taken yet today. Start one in &ldquo;Take Attendance&rdquo; or &ldquo;QR Attendance&rdquo;.
@@ -108,7 +111,7 @@ function DashboardTab({ data, loading }: { data: DashboardData | null; loading: 
                       />
                     </div>
                     <span className="w-20 shrink-0 text-right text-xs text-muted-foreground">
-                      {c.present}/{c.total} · {c.rate}%
+                      {c.present}/{c.total} | {c.rate}%
                     </span>
                   </div>
                 ))}
@@ -128,10 +131,10 @@ function DashboardTab({ data, loading }: { data: DashboardData | null; loading: 
                   <div key={s.id} className="flex items-center justify-between gap-3 py-2.5">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium">
-                        {s.class}{s.subject ? ` · ${s.subject}` : " · Daily"}{s.period ? ` (Period ${s.period})` : ""}
+                        {s.class}{s.subject ? ` | ${s.subject}` : " | Daily"}{s.period ? ` (Period ${s.period})` : ""}
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        {s.teacherName || "—"} · {s.recordCount} marked
+                        {s.teacherName || "-"} | {s.recordCount} marked
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
@@ -152,11 +155,14 @@ function DashboardTab({ data, loading }: { data: DashboardData | null; loading: 
 }
 
 export function AttendanceView() {
+  const { user } = useAppStore();
   const [tab, setTab] = useState("dashboard");
   const [meta, setMeta] = useState<{ classes: string[] } | null>(null);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [loadingMeta, setLoadingMeta] = useState(true);
   const [loadingDash, setLoadingDash] = useState(true);
+  // A30-B2 (#5b) - the signed-in teacher's own classes (null = unrestricted)
+  const [myClasses, setMyClasses] = useState<string[] | null>(null);
 
   const loadMeta = useCallback(async () => {
     try {
@@ -187,6 +193,34 @@ export function AttendanceView() {
 
   useEffect(() => { loadMeta(); }, [loadMeta]);
   useEffect(() => { loadDashboard(); }, [loadDashboard]);
+
+  // A30-B2 (#5b) - resolve the teacher's Classes so the dropdowns below only
+  // offer their own classes. Fail-open: anything unresolved shows all classes
+  // (the API still enforces the real restriction).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        if (!user?.teacherId) return; // admins & non-teachers see everything
+        const res = await fetch("/api/teachers");
+        const json = await res.json();
+        const list = (json?.data ?? json ?? []) as { id: string; classes?: string }[];
+        const me = list.find((t) => t.id === user.teacherId);
+        const mine = (me?.classes || "").split(",").map((c) => c.trim()).filter(Boolean);
+        if (!cancelled && mine.length > 0) setMyClasses(mine);
+      } catch {
+        /* fail-open */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [user?.teacherId]);
+
+  const visibleClasses = useMemo(() => {
+    if (!meta) return [];
+    if (!myClasses) return meta.classes;
+    const set = new Set(myClasses.map((c) => c.toLowerCase().replace(/\s+/g, " ").trim()));
+    return meta.classes.filter((c) => set.has(c.toLowerCase().replace(/\s+/g, " ").trim()));
+  }, [meta, myClasses]);
 
   const refresh = () => { loadDashboard(); };
 
@@ -227,9 +261,9 @@ export function AttendanceView() {
       </Tabs>
 
       {tab === "dashboard" && <DashboardTab data={dashboard} loading={loadingDash} />}
-      {tab === "register" && <RegisterTab classes={meta.classes} onSaved={refresh} />}
-      {tab === "qr" && <QrTab classes={meta.classes} onSaved={refresh} />}
-      {tab === "history" && <HistoryTab classes={meta.classes} />}
+      {tab === "register" && <RegisterTab classes={visibleClasses} onSaved={refresh} />}
+      {tab === "qr" && <QrTab classes={visibleClasses} onSaved={refresh} />}
+      {tab === "history" && <HistoryTab classes={visibleClasses} />}
     </motion.div>
   );
 }

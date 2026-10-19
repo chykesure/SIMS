@@ -94,6 +94,18 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed, subjects = [], classe
     if (fileInputRef.current) fileInputRef.current.value = ''
   }
 
+// A30-B2 - strip markdown code-fence lines the model may add despite being
+// told not to, so the teacher never sees raw code in the syllabus output.
+function cleanFences(text: string): string {
+  return text
+    .split('\n')
+    .filter((l) => !/^\s*```/.test(l))
+    .join('\n')
+    .replace(/^\s*```[a-zA-Z]*\s*/, '')
+    .replace(/\s*```\s*$/, '')
+    .trim()
+}
+
   // Handle generate
   const handleGenerate = async () => {
     if (!syllabusText.trim() || !subject.trim()) {
@@ -133,17 +145,20 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed, subjects = [], classe
         if (done) break
         const chunk = decoder.decode(value, { stream: true })
         fullText += chunk
-        setGeneratedContent(fullText)
+        setGeneratedContent(cleanFences(fullText))
       }
 
+      const cleaned = cleanFences(fullText)
+      setGeneratedContent(cleaned)
+
       // Parse into weeks
-      const parsed = parseWeeks(fullText)
+      const parsed = parseWeeks(cleaned)
       if (parsed.length > 0) {
         setWeeks(parsed)
         toast.success(`${parsed.length} weeks generated!`)
       } else {
         toast.success('Content generated! Could not auto-split into weeks.')
-        setGeneratedContent(fullText)
+        setGeneratedContent(cleaned)
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Generation failed')
@@ -274,7 +289,7 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed, subjects = [], classe
                   <SelectContent>
                     {subjects.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
                     {subjects.length === 0 && (
-                      <div className="px-3 py-2 text-xs text-muted-foreground">No subjects added yet — add them under Subjects first.</div>
+                      <div className="px-3 py-2 text-xs text-muted-foreground">No subjects added yet - add them under Subjects first.</div>
                     )}
                   </SelectContent>
                 </Select>
@@ -293,7 +308,7 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed, subjects = [], classe
                   <SelectContent>
                     {classes.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
                     {classes.length === 0 && (
-                      <div className="px-3 py-2 text-xs text-muted-foreground">No classes added yet — add them under Classes first.</div>
+                      <div className="px-3 py-2 text-xs text-muted-foreground">No classes added yet - add them under Classes first.</div>
                     )}
                   </SelectContent>
                 </Select>
@@ -384,7 +399,7 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed, subjects = [], classe
     )
   }
 
-  // Generated state — show 10 weeks
+  // Generated state - show 10 weeks
   return (
     <div className="space-y-4">
       {/* Header with actions */}
@@ -392,9 +407,9 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed, subjects = [], classe
         <div>
           <h2 className="text-lg font-bold flex items-center gap-2">
             <BookOpen className="size-5" style={{ color: primaryColor }} />
-            {subject} — 10-Week Lesson Notes
+            {subject} - 10-Week Lesson Notes
           </h2>
-          <p className="text-xs text-muted-foreground mt-0.5">{className ? `${className} • ` : ''}{term}{session ? ` • ${session}` : ''}</p>
+          <p className="text-xs text-muted-foreground mt-0.5">{className ? `${className} * ` : ''}{term}{session ? ` * ${session}` : ''}</p>
         </div>
         <div className="flex gap-2 flex-wrap">
           <Button size="sm" variant="outline" className="gap-1" onClick={handleCopyAll}><Copy className="size-3.5" /> Copy All</Button>
@@ -412,7 +427,7 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed, subjects = [], classe
 
             return (
               <Card key={week.week} className={cn('transition-shadow', isExpanded && 'shadow-md')}>
-                {/* Week header — clickable to expand/collapse */}
+                {/* Week header - clickable to expand/collapse */}
                 <button
                   className="w-full flex items-center gap-3 p-3 sm:p-4 text-left hover:bg-muted/30 rounded-t-xl transition-colors"
                   onClick={() => toggleWeek(week.week)}
@@ -434,7 +449,7 @@ export function SyllabusGenerator({ dailyLimit, dailyUsed, subjects = [], classe
                   </div>
                 </button>
 
-                {/* Week content — editable when expanded */}
+                {/* Week content - editable when expanded */}
                 {isExpanded && (
                   <CardContent className="pt-0 pb-4 px-3 sm:px-4">
                     <Textarea

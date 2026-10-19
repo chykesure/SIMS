@@ -1,11 +1,11 @@
 // src/components/cbt/cbt-questions-tab.tsx
-// Question Bank — CRUD for MCQ / True-False questions
+// Question Bank - CRUD for MCQ / True-False questions
 
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Pencil, Trash2, Search, FileQuestion, Loader2, Upload, FileDown, ImageIcon, X, Sparkles } from "lucide-react";
+import { Plus, Pencil, Trash2, Search, FileQuestion, Loader2, Upload, FileDown, ImageIcon, X, Sparkles, BookOpen } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -30,11 +30,12 @@ export interface CbtQuestionRow {
   id: string;
   subject: string;
   class: string;
-  type: "MCQ" | "TRUE_FALSE";
+  type: "MCQ" | "TRUE_FALSE" | "THEORY";
   text: string;
   options: string[];
   correctIndex: number;
   marks: number;
+  modelAnswer?: string; // A28 - THEORY marking guide / expected answer
   explanation: string;
   image: string;
 }
@@ -43,22 +44,23 @@ interface FormState {
   id?: string;
   subject: string;
   class: string;
-  type: "MCQ" | "TRUE_FALSE";
+  type: "MCQ" | "TRUE_FALSE" | "THEORY";
   text: string;
   options: string[];
   correctIndex: number;
   marks: number;
+  modelAnswer: string; // A28 - THEORY marking guide / expected answer
   explanation: string;
-  image: string; // /api/files/<id> URL — optional diagram (e.g. maths drawings)
+  image: string; // /api/files/<id> URL - optional diagram (e.g. maths drawings)
 }
 
 function emptyForm(): FormState {
-  return { subject: "", class: "", type: "MCQ", text: "", options: ["", "", "", ""], correctIndex: 0, marks: 1, explanation: "", image: "" };
+  return { subject: "", class: "", type: "MCQ", text: "", options: ["", "", "", ""], correctIndex: 0, marks: 1, modelAnswer: "", explanation: "", image: "" };
 }
 
 const TRUE_FALSE_OPTIONS = ["True", "False"];
 
-// ─── Bulk import helpers ────────────────────────────
+// --- Bulk import helpers ----------------------------
 
 interface ParsedQuestion {
   text: string;
@@ -68,9 +70,7 @@ interface ParsedQuestion {
   marks: number;
   explanation: string;
 }
-
-// Minimal CSV parser — supports quoted fields and escaped quotes ("")
-// Minimal CSV parser — supports quoted fields and escaped quotes ("")
+// Minimal CSV parser - supports quoted fields and escaped quotes ("")
 function parseCsv(text: string, delim: string): string[][] {
   const rows: string[][] = [];
   let cur: string[] = [];
@@ -151,7 +151,7 @@ function parseQuestions(raw: string): { questions: ParsedQuestion[]; errors: str
 
   rows.forEach((cols, i) => {
     const row = i + 1;
-    // Skip a header row (only when the first cell is a header word — a real
+    // Skip a header row (only when the first cell is a header word - a real
     // data row may legitimately have MCQ/TF in column 2)
     const first = (cols[0] || "").trim().toLowerCase();
     if (i === 0 && (first === "question" || first === "question text" || first === "text")) return;
@@ -180,7 +180,7 @@ function parseQuestions(raw: string): { questions: ParsedQuestion[]; errors: str
     const options = [cols[2 + off], cols[3 + off], cols[4 + off], cols[5 + off]].map((c) => (c || "").trim()).filter(Boolean);
     const correctIndex = parseCorrect(cols[6 + off] || "", type);
 
-    // No type column and every extra cell is True/False → TRUE_FALSE row
+    // No type column and every extra cell is True/False -> TRUE_FALSE row
     // (e.g. "The sun is a star.,True,False,False")
     if (!hasType) {
       const rest = cols.slice(1).map((c) => (c || "").trim().toUpperCase()).filter(Boolean);
@@ -192,7 +192,7 @@ function parseQuestions(raw: string): { questions: ParsedQuestion[]; errors: str
     }
 
     if (options.length < 2) {
-      errors.push(`Row ${row}: needs at least 2 options (found ${cols.length} column(s) with "${delimName}" separator — expected: question,type,A,B,C,D,correct,marks)`);
+      errors.push(`Row ${row}: needs at least 2 options (found ${cols.length} column(s) with "${delimName}" separator - expected: question,type,A,B,C,D,correct,marks)`);
       return;
     }
     if (correctIndex < 0 || correctIndex >= options.length) { errors.push(`Row ${row}: correct option must be A-${String.fromCharCode(64 + options.length)}`); return; }
@@ -211,7 +211,7 @@ const TEMPLATE_CSV = `question,type,A,B,C,D,correct,marks
 
 export function QuestionsTab({ subjects, classes }: { subjects: string[]; classes: string[] }) {
   const [questions, setQuestions] = useState<CbtQuestionRow[]>([]);
-  const [stats, setStats] = useState({ total: 0, mcqCount: 0, tfCount: 0 });
+  const [stats, setStats] = useState({ total: 0, mcqCount: 0, tfCount: 0, theoryCount: 0 });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -230,12 +230,10 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
   const imageFileRef = useRef<HTMLInputElement>(null);
   const [deleteTarget, setDeleteTarget] = useState<CbtQuestionRow | null>(null);
 
-  // bulk delete (tick rows → delete selected in one go)
+  // bulk delete (tick rows -> delete selected in one go)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
-
-  // bulk import dialog
 
   // bulk import dialog
   const [importOpen, setImportOpen] = useState(false);
@@ -244,7 +242,6 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
   const [importText, setImportText] = useState("");
   const [importing, setImporting] = useState(false);
   const importFileRef = useRef<HTMLInputElement>(null);
-
 
   // AI generate dialog
   const [genOpen, setGenOpen] = useState(false);
@@ -257,6 +254,8 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
   const [genStatus, setGenStatus] = useState("");
   const [genResults, setGenResults] = useState<(ParsedQuestion & { selected: boolean })[]>([]);
   const [genRemaining, setGenRemaining] = useState<number | null>(null);
+  // A30-B2 - pull topics from the school's Scheme of Work (AI Assistant -> Scheme of Work)
+  const [schemeLoading, setSchemeLoading] = useState(false);
   const [savingGen, setSavingGen] = useState(false);
 
   const loadQuestions = useCallback(async (opts?: { subject?: string; class?: string; type?: string; search?: string }) => {
@@ -311,13 +310,14 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       options: q.type === "TRUE_FALSE" ? [...TRUE_FALSE_OPTIONS] : [...q.options, "", "", "", ""].slice(0, Math.max(4, q.options.length)),
       correctIndex: q.correctIndex,
       marks: q.marks,
+      modelAnswer: q.modelAnswer || "",
       explanation: q.explanation || "",
       image: q.image || "",
     });
     setDialogOpen(true);
   };
 
-  // ── Question image (diagram / maths drawing) ──
+  // -- Question image (diagram / maths drawing) --
   const handleImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -326,7 +326,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
-      toast.error("Image is too large — keep it under 5 MB");
+      toast.error("Image is too large - keep it under 5 MB");
       return;
     }
     setImageUploading(true);
@@ -350,6 +350,42 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
     if (!form.subject) { toast.error("Select a subject"); return; }
     if (!form.text.trim()) { toast.error("Enter the question text"); return; }
 
+    // A28 - THEORY: no options; the marking guide travels in modelAnswer
+    if (form.type === "THEORY") {
+      setSaving(true);
+      try {
+        const payload = {
+          subject: form.subject,
+          class: form.class === "all" ? "" : form.class,
+          type: "THEORY",
+          text: form.text,
+          options: [],
+          correctIndex: 0,
+          marks: form.marks,
+          modelAnswer: form.modelAnswer,
+          explanation: form.explanation,
+          image: form.image,
+        };
+        const res = form.id
+          ? await fetch(`/api/cbt/questions/${form.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
+          : await fetch("/api/cbt/questions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+        const json = await res.json();
+        if (!res.ok || !json.success) throw new Error(json.message || "Failed to save question");
+        toast.success(json.message || "Saved");
+        if (!form.id && stay) {
+          setForm((f) => ({ ...f, id: undefined, text: "", modelAnswer: "", explanation: "", image: "" }));
+        } else {
+          setDialogOpen(false);
+        }
+        loadQuestions({ subject: fSubject, class: fClass, type: fType, search });
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Failed to save question");
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     const options = form.type === "TRUE_FALSE"
       ? TRUE_FALSE_OPTIONS
       : form.options.map((o) => o.trim()).filter(Boolean);
@@ -367,6 +403,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
         options,
         correctIndex: form.correctIndex,
         marks: form.marks,
+        modelAnswer: "",
         explanation: form.explanation,
         image: form.image,
       };
@@ -414,7 +451,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
     }
   };
 
-  // ── Bulk delete ──
+  // -- Bulk delete --
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -446,7 +483,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       const skipped = json.data?.skipped ?? 0;
       toast.success(
         skipped > 0
-          ? `Deleted ${deleted} question(s) — ${skipped} skipped (linked to exams)`
+          ? `Deleted ${deleted} question(s) - ${skipped} skipped (linked to exams)`
           : `Deleted ${deleted} question(s)`
       );
       setBulkConfirmOpen(false);
@@ -459,14 +496,14 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
     }
   };
 
-  // ── Bulk import ──
+  // -- Bulk import --
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       const text = await file.text();
       setImportText(text);
-      toast.success(`Loaded ${file.name} — check the preview below`);
+      toast.success(`Loaded ${file.name} - check the preview below`);
     } catch {
       toast.error("Could not read that file");
     }
@@ -488,7 +525,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
   const handleImport = async () => {
     if (!importSubject) { toast.error("Select a subject for the imported questions"); return; }
     if (parsedImport.questions.length === 0) {
-      toast.error(parsedImport.errors[0] || "No valid questions found — paste rows or upload a CSV");
+      toast.error(parsedImport.errors[0] || "No valid questions found - paste rows or upload a CSV");
       return;
     }
     setImporting(true);
@@ -515,16 +552,45 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
     }
   };
 
-  // ── AI generate ──
+  // -- AI generate --
+  // A30-B2 - load the school's Scheme of Work topics for this subject + class
+  const loadTopicsFromScheme = async () => {
+    if (!genSubject) { toast.error("Select a subject first"); return; }
+    if (genClass === "all") { toast.error("Select a class first - the scheme of work is per subject & class"); return; }
+    setSchemeLoading(true);
+    try {
+      const params = new URLSearchParams({ subject: genSubject, class: genClass });
+      const res = await fetch(`/api/scheme-of-work?${params.toString()}`);
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.message || "Failed to load scheme of work");
+      const rows = (json.data || []) as { week: string; topic: string }[];
+      const topics = Array.from(new Set(rows.map((r) => (r.topic || "").trim()).filter(Boolean)));
+      if (topics.length === 0) {
+        toast.info("No Scheme of Work found for this subject & class - add one in AI Assistant -> Scheme of Work, or type topics manually");
+        return;
+      }
+      setGenTopic(topics.join("\n"));
+      toast.success(`Loaded ${topics.length} topic(s) from your Scheme of Work - the AI will also see the week-by-week content`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to load scheme of work");
+    } finally {
+      setSchemeLoading(false);
+    }
+  };
+
   const handleGenerate = async () => {
     if (!genSubject) { toast.error("Select a subject"); return; }
-    if (!genTopic.trim()) { toast.error("Enter a topic"); return; }
+    if (!genTopic.trim() && genClass === "all") { toast.error("Enter a topic (or select a class with a Scheme of Work)"); return; }
+    if (!genTopic.trim() && genClass !== "all") {
+      // A30-B2 - no topics typed: the server fills them from the Scheme of Work
+      toast.info("Topics left empty - the AI will generate from your Scheme of Work for this subject & class");
+    }
     setGenerating(true);
     const n = parseInt(genCount, 10) || 10;
     const batches = Math.max(1, Math.ceil(n / 10));
     setGenStatus(
       n > 10
-        ? `Contacting AI — ${n} questions in ${batches} batch(es), this can take up to a minute...`
+        ? `Contacting AI - ${n} questions in ${batches} batch(es), this can take up to a minute...`
         : "Contacting AI..."
     );
     setGenResults([]);
@@ -550,7 +616,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       }[];
       setGenResults(questions.map((q) => ({ ...q, type: "MCQ" as const, marks: 1, selected: true })));
       setGenRemaining(typeof json.data?.remaining === "number" ? json.data.remaining : null);
-      toast.success(json.message || `Generated ${questions.length} question(s) — review below`);
+      toast.success(json.message || `Generated ${questions.length} question(s) - review below`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Generation failed");
     } finally {
@@ -589,7 +655,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       toast.success(json.message || "Questions added to the bank");
       setGenOpen(false);
       setGenResults([]);
-      // Topic list is kept on purpose — teachers generate batch after batch
+      // Topic list is kept on purpose - teachers generate batch after batch
       // from the same syllabus topic list (the AI avoids existing questions).
       loadQuestions({ subject: fSubject, class: fClass, type: fType, search });
     } catch (error) {
@@ -598,7 +664,6 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       setSavingGen(false);
     }
   };
-
 
   const setOption = (i: number, value: string) => {
     setForm((f) => {
@@ -619,6 +684,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
         </Badge>
         <Badge variant="outline" className="px-2.5 py-1">{stats.mcqCount} MCQ</Badge>
         <Badge variant="outline" className="px-2.5 py-1">{stats.tfCount} True/False</Badge>
+        <Badge variant="outline" className="px-2.5 py-1">{stats.theoryCount ?? 0} Theory</Badge>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -649,6 +715,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
               <SelectItem value="all">All types</SelectItem>
               <SelectItem value="MCQ">MCQ</SelectItem>
               <SelectItem value="TRUE_FALSE">True/False</SelectItem>
+              <SelectItem value="THEORY">Theory</SelectItem>
             </SelectContent>
           </Select>
           <Button variant="outline" onClick={() => { setGenSubject(fSubject !== "all" ? fSubject : ""); setGenClass(fClass); setGenResults([]); setGenOpen(true); }}>
@@ -684,7 +751,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
               <p className="max-w-sm text-xs text-muted-foreground">
                 {activeFilterCount > 0 || search
                   ? "Try clearing the filters or adjusting your search."
-                  : "Add your first question — it becomes a reusable asset for every future exam."}
+                  : "Add your first question - it becomes a reusable asset for every future exam."}
               </p>
               <Button size="sm" className="mt-2" onClick={openCreate}><Plus className="size-4" /> Add Question</Button>
             </div>
@@ -730,18 +797,20 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                           )}
                         </p>
                         <p className="truncate text-xs text-muted-foreground">
-                          {q.options.map((o, oi) => (
-                            <span key={oi} className={oi === q.correctIndex ? "font-semibold text-emerald-600" : ""}>
-                              {String.fromCharCode(65 + oi)}. {o}{oi < q.options.length - 1 ? "  ·  " : ""}
-                            </span>
-                          ))}
+                          {q.type === "THEORY"
+                            ? <span className="italic">{q.modelAnswer ? `Marking guide: ${q.modelAnswer}` : "Theory - no marking guide set"}</span>
+                            : q.options.map((o, oi) => (
+                              <span key={oi} className={oi === q.correctIndex ? "font-semibold text-emerald-600" : ""}>
+                                {String.fromCharCode(65 + oi)}. {o}{oi < q.options.length - 1 ? "  |  " : ""}
+                              </span>
+                            ))}
                         </p>
                       </TableCell>
                       <TableCell className="hidden text-sm md:table-cell">{q.subject}</TableCell>
                       <TableCell className="hidden text-sm md:table-cell">{q.class || "Any"}</TableCell>
                       <TableCell>
-                        <Badge variant="outline" className={q.type === "MCQ" ? "bg-sky-50 text-sky-700" : "bg-violet-50 text-violet-700"}>
-                          {q.type === "MCQ" ? "MCQ" : "True/False"}
+                        <Badge variant="outline" className={q.type === "MCQ" ? "bg-sky-50 text-sky-700" : q.type === "THEORY" ? "bg-amber-50 text-amber-700" : "bg-violet-50 text-violet-700"}>
+                          {q.type === "MCQ" ? "MCQ" : q.type === "THEORY" ? "Theory" : "True/False"}
                         </Badge>
                       </TableCell>
                       <TableCell className="text-center text-sm">{q.marks}</TableCell>
@@ -770,7 +839,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
           <DialogHeader>
             <DialogTitle>{form.id ? "Edit Question" : "Add Question"}</DialogTitle>
             <DialogDescription>
-              Questions live in a reusable bank — tag them by subject &amp; class, then pick them in any exam.
+              Questions live in a reusable bank - tag them by subject &amp; class, then pick them in any exam.
             </DialogDescription>
           </DialogHeader>
 
@@ -802,13 +871,14 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                 <Label>Question type</Label>
                 <Select
                   value={form.type}
-                  onValueChange={(v) => setForm((f) => ({ ...f, type: v as "MCQ" | "TRUE_FALSE", options: v === "TRUE_FALSE" ? [...TRUE_FALSE_OPTIONS] : ["", "", "", ""], correctIndex: 0 }))}
+                  onValueChange={(v) => setForm((f) => ({ ...f, type: v as FormState["type"], options: v === "TRUE_FALSE" ? [...TRUE_FALSE_OPTIONS] : ["", "", "", ""], correctIndex: 0 }))}
                   disabled={!!form.id}
                 >
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="MCQ">Multiple Choice</SelectItem>
                     <SelectItem value="TRUE_FALSE">True / False</SelectItem>
+                    <SelectItem value="THEORY">Theory (typed answer)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -853,44 +923,60 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                     Attach image
                   </Button>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Perfect for maths drawings, geometry diagrams, graphs or tables — students see it with the question (JPG/PNG, max 5 MB).
+                    Perfect for maths drawings, geometry diagrams, graphs or tables - students see it with the question (JPG/PNG, max 5 MB).
                   </p>
                 </div>
               )}
               <input ref={imageFileRef} type="file" accept="image/*" className="hidden" onChange={handleImageFile} />
             </div>
 
-            <div className="space-y-2">
-              <Label>{form.type === "TRUE_FALSE" ? "Options (fixed)" : "Options *"}</Label>
-              {form.type === "TRUE_FALSE" ? (
-                <div className="grid grid-cols-2 gap-2">
-                  {TRUE_FALSE_OPTIONS.map((opt, i) => (
-                    <div key={opt} className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
-                      <Checkbox checked={form.correctIndex === i} onCheckedChange={() => setForm((f) => ({ ...f, correctIndex: i }))} />
-                      {opt}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {form.options.map((opt, i) => (
-                    <div key={i} className="flex items-center gap-2">
-                      <Checkbox
-                        checked={form.correctIndex === i}
-                        onCheckedChange={() => setForm((f) => ({ ...f, correctIndex: i }))}
-                        title="Mark as correct"
-                      />
-                      <Input
-                        value={opt}
-                        onChange={(e) => setOption(i, e.target.value)}
-                        placeholder={`Option ${String.fromCharCode(65 + i)}`}
-                      />
-                    </div>
-                  ))}
-                  <p className="text-xs text-muted-foreground">Tick the checkbox of the correct option.</p>
-                </div>
-              )}
-            </div>
+            {form.type === "THEORY" ? (
+              <div className="space-y-1.5">
+                <Label>Marking guide / expected answer (for the teacher)</Label>
+                <Textarea
+                  rows={4}
+                  value={form.modelAnswer}
+                  onChange={(e) => setForm((f) => ({ ...f, modelAnswer: e.target.value }))}
+                  placeholder="Key points the answer must contain - shown to the teacher when grading the student's typed answer."
+                />
+                <p className="text-xs text-muted-foreground">
+                  Theory questions are answered by typing. They are NOT auto-graded - the subject teacher marks them
+                  in the Submissions tab before scores can be pushed to results.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <Label>{form.type === "TRUE_FALSE" ? "Options (fixed)" : "Options *"}</Label>
+                {form.type === "TRUE_FALSE" ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    {TRUE_FALSE_OPTIONS.map((opt, i) => (
+                      <div key={opt} className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-sm">
+                        <Checkbox checked={form.correctIndex === i} onCheckedChange={() => setForm((f) => ({ ...f, correctIndex: i }))} />
+                        {opt}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {form.options.map((opt, i) => (
+                      <div key={i} className="flex items-center gap-2">
+                        <Checkbox
+                          checked={form.correctIndex === i}
+                          onCheckedChange={() => setForm((f) => ({ ...f, correctIndex: i }))}
+                          title="Mark as correct"
+                        />
+                        <Input
+                          value={opt}
+                          onChange={(e) => setOption(i, e.target.value)}
+                          placeholder={`Option ${String.fromCharCode(65 + i)}`}
+                        />
+                      </div>
+                    ))}
+                    <p className="text-xs text-muted-foreground">Tick the checkbox of the correct option.</p>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <Label>Explanation (optional)</Label>
@@ -924,7 +1010,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
           <DialogHeader>
             <DialogTitle>Generate Practice Questions (AI)</DialogTitle>
             <DialogDescription>
-              AI writes original JAMB/WAEC-style MCQs — nothing is copied from real past papers. It sees the questions already in your bank and skips repeats, so you can run batch after batch on the same topic list. Review before saving: you tick exactly what gets imported.
+              AI writes original JAMB/WAEC-style MCQs - nothing is copied from real past papers. It sees the questions already in your bank and skips repeats, so you can run batch after batch on the same topic list. Review before saving: you tick exactly what gets imported.
             </DialogDescription>
           </DialogHeader>
 
@@ -952,7 +1038,21 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
             </div>
 
             <div className="space-y-1.5">
-              <Label>Topic(s) *</Label>
+              <div className="flex items-center justify-between gap-2">
+                <Label>Topic(s) *</Label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1 text-xs"
+                  onClick={loadTopicsFromScheme}
+                  disabled={schemeLoading || generating}
+                  title="Pull topics from the school's Scheme of Work for this subject & class"
+                >
+                  {schemeLoading ? <Loader2 className="size-3 animate-spin" /> : <BookOpen className="size-3" />}
+                  Load from Scheme of Work
+                </Button>
+              </div>
               <Textarea
                 value={genTopic}
                 onChange={(e) => setGenTopic(e.target.value)}
@@ -960,7 +1060,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                 placeholder={"One topic per line, or comma-separated. e.g.\nQuadratic equations\nWord problems\nFactorisation"}
               />
               <p className="text-xs text-muted-foreground">
-                Multiple topics are spread across the batch automatically. Reusing the same topic list for the next batch is fine — the AI is shown your existing bank questions and writes NEW ones (duplicates are dropped automatically).
+                Multiple topics are spread across the batch automatically. Reusing the same topic list for the next batch is fine - the AI is shown your existing bank questions and writes NEW ones (duplicates are dropped automatically).{genClass !== "all" ? " Leave this empty to generate straight from your Scheme of Work for this subject & class." : ""}
               </p>
             </div>
 
@@ -970,9 +1070,9 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                 <Select value={genDifficulty} onValueChange={setGenDifficulty}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="Easy">Easy — recall</SelectItem>
-                    <SelectItem value="Medium">Medium — JAMB/WAEC standard</SelectItem>
-                    <SelectItem value="Hard">Hard — analysis</SelectItem>
+                    <SelectItem value="Easy">Easy - recall</SelectItem>
+                    <SelectItem value="Medium">Medium - JAMB/WAEC standard</SelectItem>
+                    <SelectItem value="Hard">Hard - analysis</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -1009,7 +1109,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                       <div className="mt-1.5 grid gap-0.5 pl-6 text-xs text-muted-foreground">
                         {q.options.map((o, oi) => (
                           <span key={oi} className={oi === q.correctIndex ? "font-semibold text-emerald-600" : ""}>
-                            {String.fromCharCode(65 + oi)}. {o}{oi === q.correctIndex ? "  ✓" : ""}
+                            {String.fromCharCode(65 + oi)}. {o}{oi === q.correctIndex ? "  [ok]" : ""}
                           </span>
                         ))}
                       </div>
@@ -1040,14 +1140,13 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
         </DialogContent>
       </Dialog>
 
-
       {/* Bulk import dialog */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>Bulk Import Questions</DialogTitle>
             <DialogDescription>
-              Upload a CSV file (Excel → Save As → CSV) or paste rows. Every imported question gets the subject &amp; class chosen below.
+              Upload a CSV file (Excel - Save As - CSV) or paste rows. Every imported question gets the subject &amp; class chosen below.
             </DialogDescription>
           </DialogHeader>
 
@@ -1100,7 +1199,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                 placeholder={'What is 2 + 2?,MCQ,3,4,5,6,B,1\nThe sun is a star.,TF,,,,,True,1'}
               />
               <p className="text-xs text-muted-foreground">
-                Columns: question, type (MCQ/TF), options A–D, correct (A/B/C/D or True/False), marks (default 1). The type column is optional — question,A,B,C,D,correct also works, and True/False-only rows import as TF. Separators comma, semicolon and Tab are auto-detected. Quote any text containing the separator.
+                Columns: question, type (MCQ/TF), options A-D, correct (A/B/C/D or True/False), marks (default 1). The type column is optional - question,A,B,C,D,correct also works, and True/False-only rows import as TF. Separators comma, semicolon and Tab are auto-detected. Quote any text containing the separator.
               </p>
             </div>
 
@@ -1108,7 +1207,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
               <div className="rounded-lg border bg-muted/30 px-3 py-2 text-sm">
                 <span className="font-semibold text-emerald-600">{parsedImport.questions.length} ready</span>
                 {parsedImport.errors.length > 0 && (
-                  <span className="text-red-600"> · {parsedImport.errors.length} problem row(s): {parsedImport.errors.slice(0, 3).join(", ")}{parsedImport.errors.length > 3 ? "…" : ""}</span>
+                  <span className="text-red-600"> | {parsedImport.errors.length} problem row(s): {parsedImport.errors.slice(0, 3).join(", ")}{parsedImport.errors.length > 3 ? "..." : ""}</span>
                 )}
               </div>
             )}
@@ -1132,7 +1231,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
             <AlertDialogDescription>
               {deleteTarget?.text.slice(0, 120)}...
               <br /><br />
-              Questions linked to an exam cannot be deleted — remove them from the exam first.
+              Questions linked to an exam cannot be deleted - remove them from the exam first.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1150,7 +1249,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
             <AlertDialogDescription>
               This permanently removes every ticked question from the bank.
               <br /><br />
-              Questions linked to an exam cannot be deleted — they will be skipped automatically.
+              Questions linked to an exam cannot be deleted - they will be skipped automatically.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -45,6 +45,7 @@ import {
   Receipt,
   ClipboardCheck,
   MonitorPlay,
+  FileEdit,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -87,6 +88,7 @@ const NAV_GROUPS: NavGroup[] = [
       { label: "CBT & Exams", page: "cbt", icon: MonitorPlay },
       { label: "Results", page: "results", icon: Award },
       { label: "Grading", page: "grading", icon: BarChart3 },
+      { label: "Score Entry", page: "teacher-scores", icon: FileEdit },
       { label: "AI Assistant", page: "admin-ai-assistant", icon: Sparkles },
     ],
   },
