@@ -10,9 +10,19 @@
 // with a marking guide (modelAnswer) and realistic marks. Theory chunks are 5
 // questions per AI call (marking guides are long).
 // A35: qType="both" (new default) generates OBJECTIVE + THEORY together in one
-// request - 60% objective (Section A) + 40% theory (Section B), min 1 theory -
-// so one click builds a complete paper and the teacher cannot forget the
-// theory half. "objective" / "theory" still work exactly as before.
+// request - so one click builds a complete paper and the teacher cannot forget
+// the theory half. "objective" / "theory" still work exactly as before.
+// A36: two teacher-requested upgrades:
+//   1. CUSTOM COUNTS - when qType="both" the teacher sends objCount and
+//      theoryCount and gets EXACTLY that split (e.g. 15 objective + 5 theory).
+//      Missing/zero counts fall back to the 60/40 auto split.
+//   2. DIAGRAM QUESTIONS - body.diagrams = "none" (default) | "objective" |
+//      "theory" | "both". When enabled, about a third of the affected chunks
+//      are written as DIAGRAM-BASED questions ("The diagram below shows ...").
+//      The AI cannot draw images, so each diagram question carries a
+//      "diagram" field: a precise description of what the school should draw
+//      or paste. The teacher attaches the real image on the question (existing
+//      image upload) and it flows to the printed paper automatically.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -297,6 +307,7 @@ interface GenQuestion {
   marks: number;
   explanation: string;
   modelAnswer?: string; // A34 - THEORY marking guide (teacher only)
+  diagram?: string; // A36 - description of the diagram to draw (empty when not a diagram question)
 }
 
 // Extract a JSON array from an AI reply. Tolerates markdown fences and prose,
@@ -360,6 +371,7 @@ function normalizeQuestions(items: unknown[]): { questions: GenQuestion[]; skipp
       correctAnswer?: unknown;
       correctIndex?: unknown;
       explanation?: unknown;
+      diagram?: unknown; // A36 - description of the diagram to draw (when requested)
     };
     const text = String(q?.text ?? "").trim();
     const options = Array.isArray(q?.options)
@@ -390,6 +402,7 @@ function normalizeQuestions(items: unknown[]): { questions: GenQuestion[]; skipp
       correctIndex: idx,
       marks: 1,
       explanation: String(q?.explanation ?? "").trim(),
+      diagram: String(q?.diagram ?? "").trim(), // A36
     });
   }
   return { questions, skipped };
@@ -468,6 +481,7 @@ function normalizeTheoryQuestions(items: unknown[]): { questions: GenQuestion[];
       modelAnswer?: unknown;
       answer?: unknown;
       marks?: unknown;
+      diagram?: unknown; // A36 - description of the diagram to draw (when requested)
     };
     const text = String(q?.text ?? "").trim();
     const modelAnswer = String(q?.modelAnswer ?? q?.answer ?? "").trim();
@@ -489,9 +503,29 @@ function normalizeTheoryQuestions(items: unknown[]): { questions: GenQuestion[];
       marks,
       explanation: "",
       modelAnswer,
+      diagram: String(q?.diagram ?? "").trim(), // A36
     });
   }
   return { questions, skipped };
+}
+
+// A36 - per-chunk instruction for DIAGRAM-BASED questions. The AI cannot draw
+// images, so a diagram question is a normal question whose stem references a
+// diagram ("The diagram below shows ...") plus a "diagram" field describing
+// exactly what the school should draw or paste. The teacher attaches the real
+// image on the question afterwards (Edit -> image upload) and it shows on the
+// printed paper automatically.
+function diagramChunkBlock(diagrams: string, chunkQType: "objective" | "theory", count: number): string {
+  const wantHere =
+    diagrams === "both" ||
+    (diagrams === "objective" && chunkQType === "objective") ||
+    (diagrams === "theory" && chunkQType === "theory");
+  if (!wantHere) return "";
+  const howMany = Math.max(1, Math.min(count, Math.round(count / 3)));
+  return `\n\nDIAGRAM QUESTIONS: exactly ${howMany} of the ${count} question(s) in this batch must be DIAGRAM-BASED (like WAEC/JAMB questions that say "The diagram below shows ..." or "Using the figure above ...").
+For EACH diagram-based question add a "diagram" field to its JSON object: a short, precise description of the diagram the school should draw or paste (shapes, labels, measurements) - e.g. "labelled right-angled triangle, base 6 cm, height 8 cm, hypotenuse marked x".
+Rules: the diagram must be simple enough to draw on a whiteboard or in Word; the question text MUST reference the diagram ("The diagram below shows ..."); the answer must depend on the diagram itself. All other questions must NOT use diagrams.
+JSON shapes - objective: {"text": "The diagram below shows ...", "diagram": "what to draw", "options": [...], "correctAnswer": "B", "explanation": "..."} | theory: {"text": "The diagram below shows ...", "diagram": "what to draw", "modelAnswer": "point 1; point 2", "marks": 8}.`;
 }
 
 // GET - self-check (A26). Open /api/cbt/questions/generate in a browser:
@@ -500,9 +534,10 @@ export async function GET() {
   return NextResponse.json(
     {
       ok: true,
-      version: "QGEN-A35",
+      version: "QGEN-A36",
       qTypes: ["both", "objective", "theory"],
-      bothSplit: "60% objective + 40% theory (min 1 theory)",
+      bothSplit: "teacher-defined objCount + theoryCount (fallback 60% objective + 40% theory, min 1 theory)",
+      diagrams: "none | objective | theory | both - diagram-based questions return a 'diagram' field describing what the school should draw or paste",
       message: "CBT AI question generation endpoint live. Client must POST a JSON body.",
       providers: resolveProvider().map((p) => p.name),
       dailyLimit: DAILY_LIMIT,
@@ -537,6 +572,19 @@ export async function POST(request: Request) {
     // one batch), "objective" (MCQs only) or "theory" (Paper 2 style only)
     const qTypeRaw = String(body?.qType ?? "both").trim().toLowerCase();
     const qType = ["objective", "theory", "both"].includes(qTypeRaw) ? qTypeRaw : "both";
+
+    // A36 - custom split: when qType is "both" the teacher picks the EXACT
+    // number of objective AND theory questions (objCount / theoryCount).
+    // Missing or all-zero counts fall back to the 60/40 auto split.
+    const objCountRaw = parseInt(String(body?.objCount ?? ""), 10);
+    const theoryCountRaw = parseInt(String(body?.theoryCount ?? ""), 10);
+    const hasCustomSplit =
+      Number.isFinite(objCountRaw) && Number.isFinite(theoryCountRaw) &&
+      (objCountRaw > 0 || theoryCountRaw > 0);
+
+    // A36 - diagram-based questions: "none" (default) | "objective" | "theory" | "both"
+    const diagramsRaw = String(body?.diagrams ?? "none").trim().toLowerCase();
+    const diagrams = ["none", "objective", "theory", "both"].includes(diagramsRaw) ? diagramsRaw : "none";
 
     if (!subject) return jsonError("Subject is required");
 
@@ -614,21 +662,31 @@ export async function POST(request: Request) {
       .slice(0, BANK_STEMS_PROMPT)
       .map((r) => (r.text.length > STEM_CLIP ? `${r.text.slice(0, STEM_CLIP)}...` : r.text));
 
-    // A35 - build the type plan: "both" splits the count 60% objective / 40%
-    // theory (min 1 theory when count allows) so one click covers Section A + B.
+    // A35/A36 - build the type plan: "both" honours a teacher-defined split
+    // (objCount / theoryCount) and falls back to 60% objective / 40% theory
+    // (min 1 theory when count allows) so one click covers Section A + B.
     const plans: { qType: "objective" | "theory"; count: number }[] =
       qType === "objective"
         ? [{ qType: "objective", count }]
         : qType === "theory"
           ? [{ qType: "theory", count }]
-          : (() => {
-              const objCount = Math.max(1, Math.round(count * 0.6));
-              const theoryCount = Math.max(count - objCount, count >= 2 ? 1 : 0);
-              return [
-                { qType: "objective" as const, count: objCount },
-                { qType: "theory" as const, count: theoryCount },
-              ];
-            })();
+          : hasCustomSplit
+            ? (() => {
+                const obj = Math.max(0, Math.min(MAX_PER_BATCH, objCountRaw));
+                const th = Math.max(0, Math.min(MAX_PER_BATCH - obj, theoryCountRaw));
+                return [
+                  ...(obj > 0 ? [{ qType: "objective" as const, count: obj }] : []),
+                  ...(th > 0 ? [{ qType: "theory" as const, count: th }] : []),
+                ];
+              })()
+            : (() => {
+                const objCount = Math.max(1, Math.round(count * 0.6));
+                const theoryCount = Math.max(count - objCount, count >= 2 ? 1 : 0);
+                return [
+                  { qType: "objective" as const, count: objCount },
+                  { qType: "theory" as const, count: theoryCount },
+                ];
+              })();
 
     // Chunked generation (A34: theory chunks are 5 - marking guides are long)
     const sizes: number[] = [];
@@ -671,9 +729,11 @@ export async function POST(request: Request) {
         schemeContext,
         calibration,
       };
-      // A34/A35 - theory chunks use the Paper 2 style prompt
+      // A34/A35 - theory chunks use the Paper 2 style prompt; A36 - the
+      // optional diagram-question instruction is appended per chunk type
       const chunkQType = chunkTypes[i];
-      const prompt = chunkQType === "theory" ? buildTheoryChunkPrompt(promptOpts) : buildChunkPrompt(promptOpts);
+      const basePrompt = chunkQType === "theory" ? buildTheoryChunkPrompt(promptOpts) : buildChunkPrompt(promptOpts);
+      const prompt = basePrompt + diagramChunkBlock(diagrams, chunkQType, chunkCount);
 
       let rawText = "";
       const attempts: string[] = [];

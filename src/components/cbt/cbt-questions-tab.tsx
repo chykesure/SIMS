@@ -70,6 +70,7 @@ interface ParsedQuestion {
   marks: number;
   modelAnswer?: string; // A34 - THEORY marking guide (AI generation)
   explanation: string;
+  diagram?: string; // A36 - AI description of the diagram to draw/attach (empty when none)
 }
 // Minimal CSV parser - supports quoted fields and escaped quotes ("")
 function parseCsv(text: string, delim: string): string[][] {
@@ -253,6 +254,9 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
   const [genTopic, setGenTopic] = useState("");
   const [genDifficulty, setGenDifficulty] = useState("Medium");
   const [genCount, setGenCount] = useState("10");
+  const [genObjCount, setGenObjCount] = useState("10"); // A36 - custom Section A count ("both" mode)
+  const [genTheoryCount, setGenTheoryCount] = useState("5"); // A36 - custom Section B count ("both" mode)
+  const [genDiagrams, setGenDiagrams] = useState("none"); // A36 - none | objective | theory | both
   const [generating, setGenerating] = useState(false);
   const [genStatus, setGenStatus] = useState("");
   const [genResults, setGenResults] = useState<(ParsedQuestion & { selected: boolean })[]>([]);
@@ -588,8 +592,15 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       // A30-B2 - no topics typed: the server fills them from the Scheme of Work
       toast.info("Topics left empty - the AI will generate from your Scheme of Work for this subject & class");
     }
+    // A36 - "both" mode: the teacher picks the EXACT objective + theory counts
+    const objN = parseInt(genObjCount, 10) || 0;
+    const thN = parseInt(genTheoryCount, 10) || 0;
+    const n = genQType === "both" ? objN + thN : parseInt(genCount, 10) || 10;
+    if (n < 1) {
+      toast.error(genQType === "both" ? "Enter how many objective and/or theory questions you want" : "Pick how many questions to generate");
+      return;
+    }
     setGenerating(true);
-    const n = parseInt(genCount, 10) || 10;
     const batches = Math.max(1, Math.ceil(n / 10));
     setGenStatus(
       n > 10
@@ -606,8 +617,10 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
           class: genClass === "all" ? "" : genClass,
           topic: genTopic,
           difficulty: genDifficulty,
-          count: parseInt(genCount, 10) || 10,
-          qType: genQType, // A34 - "objective" | "theory"
+          count: n,
+          qType: genQType, // A35 - "both" | "objective" | "theory"
+          ...(genQType === "both" ? { objCount: objN, theoryCount: thN } : {}), // A36 - custom split
+          diagrams: genDiagrams, // A36 - diagram-based questions
         }),
       });
       const json = await res.json();
@@ -620,30 +633,33 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
         marks?: number;
         modelAnswer?: string;
         explanation?: string;
+        diagram?: string; // A36 - description of the diagram to draw
       }[];
       // A34 - map both shapes: MCQ (options + correctIndex) and THEORY (modelAnswer + marks)
       setGenResults(questions.map((q) => (
         q.type === "THEORY"
           ? {
-            text: q.text,
-            type: "THEORY" as const,
-            options: [],
-            correctIndex: -1,
-            marks: Math.max(1, Math.min(100, Number(q.marks) || 5)),
-            modelAnswer: q.modelAnswer || "",
-            explanation: "",
-            selected: true,
-          }
+              text: q.text,
+              type: "THEORY" as const,
+              options: [],
+              correctIndex: -1,
+              marks: Math.max(1, Math.min(100, Number(q.marks) || 5)),
+              modelAnswer: q.modelAnswer || "",
+              explanation: "",
+              diagram: q.diagram || "", // A36
+              selected: true,
+            }
           : {
-            text: q.text,
-            type: "MCQ" as const,
-            options: q.options || [],
-            correctIndex: Number.isInteger(q.correctIndex) ? Number(q.correctIndex) : 0,
-            marks: 1,
-            modelAnswer: "",
-            explanation: q.explanation || "",
-            selected: true,
-          }
+              text: q.text,
+              type: "MCQ" as const,
+              options: q.options || [],
+              correctIndex: Number.isInteger(q.correctIndex) ? Number(q.correctIndex) : 0,
+              marks: 1,
+              modelAnswer: "",
+              explanation: q.explanation || "",
+              diagram: q.diagram || "", // A36
+              selected: true,
+            }
       )));
       setGenEditIdx(null);
       setGenRemaining(typeof json.data?.remaining === "number" ? json.data.remaining : null);
@@ -694,7 +710,11 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
             correctIndex: q.correctIndex,
             marks: q.marks,
             modelAnswer: q.modelAnswer || "",
-            explanation: q.explanation,
+            // A36 - the diagram note rides in the explanation so it survives the
+            // import and the teacher sees it when editing (attach image there)
+            explanation: q.diagram
+              ? `[Diagram needed: ${q.diagram}]${q.explanation ? " " + q.explanation : ""}`
+              : q.explanation,
           })),
         }),
       });
@@ -720,14 +740,14 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       return { ...f, options };
     });
   };
+
   const activeFilterCount = [fSubject, fClass, fType].filter((v) => v !== "all").length;
 
   return (
     <div className="space-y-4">
       {/* Stats + filters row */}
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="outline" className="gap-1 px-2.5 py-1">
-          <FileQuestion className="size-3.5" /> {stats.total} total
+        <Badge variant="outline" className="gap-1 px-2.5 py-1">          <FileQuestion className="size-3.5" /> {stats.total} total
         </Badge>
         <Badge variant="outline" className="px-2.5 py-1">{stats.mcqCount} MCQ</Badge>
         <Badge variant="outline" className="px-2.5 py-1">{stats.tfCount} True/False</Badge>
@@ -1077,19 +1097,9 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
               </Select>
               {genQType === "both" && (
                 <p className="text-xs text-muted-foreground">
-                  One click builds a full paper: about 60% objective (Section A) + 40% theory (Section B). Edit any question below before saving.
+                  One click builds a full paper: type the EXACT number of objective (Section A) and theory (Section B) questions you want below. Edit any question before saving.
                 </p>
               )}
-              <Select
-                value={genQType}
-                onValueChange={(v) => { setGenQType(v); setGenResults([]); setGenEditIdx(null); }}
-              >
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="objective">Objective (MCQ) - answered by picking options</SelectItem>
-                  <SelectItem value="theory">Theory - WAEC Paper 2 style with marking guides</SelectItem>
-                </SelectContent>
-              </Select>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -1153,15 +1163,55 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1.5">
-                <Label>How many</Label>
-                <Select value={genCount} onValueChange={setGenCount}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {["5", "10", "15", "20", "30", "40", "50", "60", "70"].map((n) => <SelectItem key={n} value={n}>{n} questions</SelectItem>)}
-                  </SelectContent>
-                </Select>
-              </div>
+              {genQType === "both" ? (
+                <>
+                  {/* A36 - teacher-defined split: exact objective + theory counts */}
+                  <div className="space-y-1.5">
+                    <Label>Objective count (Section A)</Label>
+                    <Input
+                      type="number" min={0} max={70} value={genObjCount}
+                      onChange={(e) => setGenObjCount(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Theory count (Section B)</Label>
+                    <Input
+                      type="number" min={0} max={70} value={genTheoryCount}
+                      onChange={(e) => setGenTheoryCount(e.target.value)}
+                    />
+                    <p className="text-[11px] text-muted-foreground">Total (objective + theory) is capped at 70 per batch.</p>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-1.5">
+                  <Label>How many</Label>
+                  <Select value={genCount} onValueChange={setGenCount}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {["5", "10", "15", "20", "30", "40", "50", "60", "70"].map((n) => <SelectItem key={n} value={n}>{n} questions</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            </div>
+
+            {/* A36 - diagram-based questions (AI describes the diagram, teacher attaches the image) */}
+            <div className="space-y-1.5">
+              <Label>Diagram questions</Label>
+              <Select value={genDiagrams} onValueChange={setGenDiagrams}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No diagrams - plain questions only</SelectItem>
+                  <SelectItem value="objective">Some diagrams in OBJECTIVE questions</SelectItem>
+                  <SelectItem value="theory">Some diagrams in THEORY questions</SelectItem>
+                  <SelectItem value="both">Some diagrams in BOTH objective &amp; theory</SelectItem>
+                </SelectContent>
+              </Select>
+              {genDiagrams !== "none" && (
+                <p className="text-xs text-muted-foreground">
+                  The AI writes some questions that depend on a diagram ("The diagram below shows ...") and describes exactly what to draw. Each one gets a "Diagram needed" note - review it, save, then attach the real image on the question (Edit -&gt; image) and it prints on the paper automatically.
+                </p>
+              )}
             </div>
 
             {generating && (
@@ -1191,11 +1241,17 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                             <Label className="text-xs">Question text</Label>
                             <Textarea rows={3} value={q.text} onChange={(e) => updateGenQuestion(i, { text: e.target.value })} />
                           </div>
+                          {q.diagram ? (
+                            <div className="space-y-1">
+                              <Label className="text-xs">Diagram to draw (attach the image after saving)</Label>
+                              <Textarea rows={2} value={q.diagram} onChange={(e) => updateGenQuestion(i, { diagram: e.target.value })} />
+                            </div>
+                          ) : null}
                           {q.type === "THEORY" ? (
                             <>
                               <div className="space-y-1">
-                                <Label className="text-xs">Marking guide / expected answer</Label>
-                                <Textarea rows={3} value={q.modelAnswer || ""} onChange={(e) => updateGenQuestion(i, { modelAnswer: e.target.value })} />
+                              <Label className="text-xs">Marking guide / expected answer</Label>
+                              <Textarea rows={3} value={q.modelAnswer || ""} onChange={(e) => updateGenQuestion(i, { modelAnswer: e.target.value })} />
                               </div>
                               <div className="flex items-center gap-2">
                                 <Label className="text-xs">Marks</Label>
@@ -1246,6 +1302,11 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                               {q.explanation ? <p className="mt-1 pl-6 text-xs italic text-muted-foreground">{q.explanation}</p> : null}
                             </>
                           )}
+                          {q.diagram ? (
+                            <p className="mt-1 pl-6 text-xs text-amber-700">
+                              <span className="font-semibold">Diagram needed:</span> {q.diagram} - attach the image on the question after saving
+                            </p>
+                          ) : null}
                           <div className="mt-1 pl-6">
                             <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-2 text-xs" onClick={() => setGenEditIdx(genEditIdx === i ? null : i)}>
                               <Pencil className="size-3" /> Edit
