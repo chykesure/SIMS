@@ -1,12 +1,15 @@
 // src/components/cbt/cbt-exams-tab.tsx
-// Exams — list, create/edit (details + question picker + settings), publish/unpublish, delete
+// Exams - list, create/edit (details + question picker + settings), publish/unpublish, delete
+// A31 - Theory Paper Mode: the create/edit form picks how THEORY questions are answered
+//   (typed on the system vs read-only on-screen paper + physical answer sheets), and the
+//   exam list flags on-paper exams so invigilators know to hand out answer sheets.
 
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
-  Plus, Pencil, Trash2, Rocket, Ban, Loader2, FileText, BarChart3, Eye, EyeOff, ChevronLeft, ChevronRight, Check, Printer,
+  Plus, Pencil, Trash2, Rocket, Ban, Loader2, FileText, BarChart3, Eye, EyeOff, ChevronLeft, ChevronRight, Check, Info, Printer, Keyboard, PenLine,
 } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
@@ -48,6 +51,7 @@ export interface CbtExamRow {
   shuffleOptions: boolean;
   attemptsAllowed: number;
   showResultToStudent: boolean;
+  theoryMode: string; // A31: "typed" | "on_paper"
   startsAt: string;
   endsAt: string;
   status: "DRAFT" | "PUBLISHED" | "CLOSED";
@@ -56,6 +60,14 @@ export interface CbtExamRow {
 }
 
 const TERM_OPTIONS = ["First Term", "Second Term", "Third Term"];
+
+/** A31 - human label for a question type (bank picker rows) */
+function typeLabel(t: string): string {
+  if (t === "MCQ") return "MCQ";
+  if (t === "TRUE_FALSE") return "True/False";
+  if (t === "THEORY") return "Theory";
+  return t;
+}
 
 interface AssessmentOption {
   key: "CA1" | "CA2" | "CA3" | "EXAM";
@@ -77,6 +89,7 @@ interface ExamForm {
   shuffleOptions: boolean;
   attemptsAllowed: number;
   showResultToStudent: boolean; // students see their score after submission (staff toggle)
+  theoryMode: string; // A31: "typed" = theory answers typed in the portal | "on_paper" = Section B shown read-only, answers written on physical answer sheets
   startsAt: string; // datetime-local value
   endsAt: string;
   questionIds: string[];
@@ -95,10 +108,11 @@ function defaultForm(sessions: SessionOption[]): ExamForm {
   return {
     title: "", description: "", subject: "", class: "",
     session: activeLabel, term: TERM_OPTIONS[0],
-    assessmentType: "CA1", // default: first CA — teacher can switch (or pick "Not linked" for practice)
+    assessmentType: "CA1", // default: first CA - teacher can switch (or pick "Not linked" for practice)
     durationMinutes: 45, questionCount: 0,
     shuffleQuestions: true, shuffleOptions: false, attemptsAllowed: 1,
     showResultToStudent: false, // scores stay hidden until the school releases them
+    theoryMode: "typed", // A31 - safe default: current behaviour
     startsAt: toLocalInputValue(start), endsAt: toLocalInputValue(end),
     questionIds: [],
   };
@@ -115,6 +129,8 @@ export function ExamsTab({
 }) {
   const [exams, setExams] = useState<CbtExamRow[]>([]);
   const [loading, setLoading] = useState(true);
+  // A26 - subject-scope notice from the API (teachers see only their subjects' exams)
+  const [filterNote, setFilterNote] = useState("");
 
   // assessment options from School Settings (CA Assessment settings)
   const [assessmentOptions, setAssessmentOptions] = useState<AssessmentOption[]>([]);
@@ -129,7 +145,7 @@ export function ExamsTab({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   // Exams with submissions open in limited mode: only the attempts limit and
-  // result visibility stay editable — the paper/timing must never change mid-exam.
+  // result visibility stay editable - the paper/timing must never change mid-exam.
   const [limitedEdit, setLimitedEdit] = useState(false);
   const [form, setForm] = useState<ExamForm>(() => defaultForm(sessions));
   const [titleEdited, setTitleEdited] = useState(false); // stops auto-titling once the teacher types a custom title
@@ -143,7 +159,7 @@ export function ExamsTab({
   const [bankSearch, setBankSearch] = useState("");
 
   const [deleteTarget, setDeleteTarget] = useState<CbtExamRow | null>(null);
-  // A27 — printable review copy (question paper + optional answer key)
+  // A27 - printable review copy (question paper + optional answer key)
   const [printExam, setPrintExam] = useState<CbtExamRow | null>(null);
 
   const loadExams = useCallback(async () => {
@@ -158,6 +174,7 @@ export function ExamsTab({
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.message || "Failed to load exams");
       setExams(json.data);
+      setFilterNote(typeof json.filterNote === "string" ? json.filterNote : "");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to load exams");
     } finally {
@@ -167,7 +184,7 @@ export function ExamsTab({
 
   useEffect(() => { loadExams(); }, [loadExams]);
 
-  // Load the school's CA Assessment settings → build the assessment-type dropdown
+  // Load the school's CA Assessment settings -> build the assessment-type dropdown
   useEffect(() => {
     (async () => {
       try {
@@ -221,6 +238,7 @@ export function ExamsTab({
         shuffleOptions: d.shuffleOptions,
         attemptsAllowed: d.attemptsAllowed,
         showResultToStudent: !!d.showResultToStudent,
+        theoryMode: d.theoryMode === "on_paper" ? "on_paper" : "typed", // A31
         startsAt: toLocalInputValue(new Date(d.startsAt)),
         endsAt: toLocalInputValue(new Date(d.endsAt)),
         questionIds: d.questions.map((q: { question: { id: string } }) => q.question.id),
@@ -262,14 +280,14 @@ export function ExamsTab({
     await loadBank(form.subject);
   };
 
-  // Auto-title: "<Subject> — <Assessment label>" so teachers don't have to type it.
+  // Auto-title: "<Subject> - <Assessment label>" so teachers don't have to type it.
   // Stops as soon as the teacher edits the title manually.
   const changeSubject = (v: string) => {
     setForm((f) => {
       if (titleEdited) return { ...f, subject: v };
       const label = labelFor(f.assessmentType);
       if (!label) return { ...f, subject: v };
-      return { ...f, subject: v, title: v ? `${v} — ${label}` : label };
+      return { ...f, subject: v, title: v ? `${v} - ${label}` : label };
     });
   };
 
@@ -278,7 +296,7 @@ export function ExamsTab({
       if (titleEdited) return { ...f, assessmentType: v };
       const label = labelFor(v);
       if (!label) return { ...f, assessmentType: v };
-      return { ...f, assessmentType: v, title: f.subject ? `${f.subject} — ${label}` : label };
+      return { ...f, assessmentType: v, title: f.subject ? `${f.subject} - ${label}` : label };
     });
   };
 
@@ -361,7 +379,7 @@ export function ExamsTab({
       });
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.message || "Failed to update");
-      toast.success(next === "PUBLISHED" ? "Exam published — students can now see it" : "Exam unpublished");
+      toast.success(next === "PUBLISHED" ? "Exam published - students can now see it" : "Exam unpublished");
       loadExams();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Failed to update");
@@ -438,6 +456,14 @@ export function ExamsTab({
         </Button>
       </div>
 
+      {/* Subject-scope notice (teachers see only their own subjects' exams) */}
+      {filterNote && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          <Info className="mt-0.5 size-4 shrink-0" />
+          <span>{filterNote}</span>
+        </div>
+      )}
+
       {/* Table */}
       <Card className="border shadow-sm">
         <CardContent className="p-0">
@@ -465,7 +491,7 @@ export function ExamsTab({
                     <TableHead className="hidden md:table-cell">Window</TableHead>
                     <TableHead className="text-center">Attempts</TableHead>
                     <TableHead>Status</TableHead>
-                    <TableHead className="w-28 text-right">Actions</TableHead>
+                    <TableHead className="w-36 text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -477,19 +503,24 @@ export function ExamsTab({
                           <div className="flex items-center gap-1.5">
                             <p className="max-w-56 truncate text-sm font-medium">{exam.title}</p>
                             {exam.assessmentType && (
-                              <Badge variant="outline" className="shrink-0 border-indigo-200 bg-indigo-50 px-1.5 text-[10px] text-indigo-700" title="Linked to results — push scores from the Submissions tab">
+                              <Badge variant="outline" className="shrink-0 border-indigo-200 bg-indigo-50 px-1.5 text-[10px] text-indigo-700" title="Linked to results - push scores from the Submissions tab">
                                 {labelFor(exam.assessmentType) || exam.assessmentType}
                               </Badge>
                             )}
                             {!exam.showResultToStudent && (
-                              <Badge variant="outline" className="shrink-0 px-1.5 text-[10px] text-muted-foreground" title="Students cannot see their scores — push them to results or enable 'Show score to student' in the exam settings">
+                              <Badge variant="outline" className="shrink-0 px-1.5 text-[10px] text-muted-foreground" title="Students cannot see their scores - push them to results or enable 'Show score to student' in the exam settings">
                                 <EyeOff className="mr-0.5 size-2.5" /> scores hidden
+                              </Badge>
+                            )}
+                            {exam.theoryMode === "on_paper" && (
+                              <Badge variant="outline" className="shrink-0 border-violet-200 bg-violet-50 px-1.5 text-[10px] text-violet-700" title="Theory Paper Mode - Section B theory is displayed read-only on screen; students write on paper answer sheets, teacher enters marks from the Submissions tab">
+                                <PenLine className="mr-0.5 size-2.5" /> theory on paper
                               </Badge>
                             )}
                           </div>
                           <p className="text-xs text-muted-foreground">
-                            {exam.subject} · {exam.class} · {exam.durationMinutes}min
-                            {exam.shuffleQuestions && " · shuffled"}
+                            {exam.subject} | {exam.class} | {exam.durationMinutes}min
+                            {exam.shuffleQuestions && " | shuffled"}
                           </p>
                         </TableCell>
                         <TableCell className="hidden text-sm lg:table-cell">
@@ -501,11 +532,11 @@ export function ExamsTab({
                         </TableCell>
                         <TableCell className="hidden text-xs md:table-cell">
                           <p>{formatDateTime(exam.startsAt)}</p>
-                          <p className="text-muted-foreground">→ {formatDateTime(exam.endsAt)}</p>
+                          <p className="text-muted-foreground"> {formatDateTime(exam.endsAt)}</p>
                         </TableCell>
                         <TableCell className="text-center text-sm">
                           {exam._count?.attempts ?? 0}
-                          <span className="text-xs text-muted-foreground"> / {exam.attemptsAllowed}×per student</span>
+                          <span className="text-xs text-muted-foreground"> / {exam.attemptsAllowed}x per student</span>
                         </TableCell>
                         <TableCell><Badge variant="outline" className={meta.className}>{meta.label}</Badge></TableCell>
                         <TableCell className="text-right">
@@ -564,11 +595,11 @@ export function ExamsTab({
           {step === 1 ? (
             <>
               <DialogHeader>
-                <DialogTitle>{editingId ? (limitedEdit ? "Edit Exam Settings" : "Edit Exam") : "Create Exam"}{limitedEdit ? "" : " — Details"}</DialogTitle>
+                <DialogTitle>{editingId ? (limitedEdit ? "Edit Exam Settings" : "Edit Exam") : "Create Exam"}{limitedEdit ? "" : " - Details"}</DialogTitle>
                 <DialogDescription>
                   {limitedEdit
-                    ? "This exam already has submissions — only the attempts limit and result visibility can change. The paper, timing and questions stay locked."
-                    : "Step 1 of 2 — exam details, timing & rules."}
+                    ? "This exam already has submissions - only the attempts limit and result visibility can change. The paper, timing and questions stay locked."
+                    : "Step 1 of 2 - exam details, timing & rules."}
                 </DialogDescription>
               </DialogHeader>
 
@@ -579,7 +610,7 @@ export function ExamsTab({
                     value={form.title}
                     disabled={limitedEdit}
                     onChange={(e) => { setTitleEdited(true); setForm((f) => ({ ...f, title: e.target.value })); }}
-                    placeholder="Auto-generated from subject & assessment — or type your own"
+                    placeholder="Auto-generated from subject & assessment - or type your own"
                   />
                 </div>
                 <div className="space-y-1.5">
@@ -589,7 +620,7 @@ export function ExamsTab({
                     value={form.description}
                     disabled={limitedEdit}
                     onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-                    placeholder="Covers weeks 1–6: algebra, geometry basics..."
+                    placeholder="Covers weeks 1-6: algebra, geometry basics..."
                   />
                 </div>
 
@@ -615,16 +646,16 @@ export function ExamsTab({
                   <Select value={form.assessmentType || "NONE"} onValueChange={(v) => changeAssessment(v === "NONE" ? "" : v)} disabled={limitedEdit}>
                     <SelectTrigger><SelectValue placeholder="Select where this score goes" /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="NONE">Not linked (practice test — not recorded in results)</SelectItem>
+                      <SelectItem value="NONE">Not linked (practice test - not recorded in results)</SelectItem>
                       {assessmentOptions.map((o) => (
-                        <SelectItem key={o.key} value={o.key}>{o.label} — out of {o.max}</SelectItem>
+                        <SelectItem key={o.key} value={o.key}>{o.label} - out of {o.max}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                   <p className="text-[11px] text-muted-foreground">
                     {form.assessmentType && assessmentOptions.some((o) => o.key === form.assessmentType)
                       ? `Linked to ${labelFor(form.assessmentType)}: each student's best score is converted to the ${labelFor(form.assessmentType)} scale when you press "Push scores to Results" in the Submissions tab.`
-                      : "Pick the assessment (from Settings → CA Assessment) so scores can be pushed into the results sheet from the Submissions tab."}
+                      : "Pick the assessment (from Settings -> CA Assessment) so scores can be pushed into the results sheet from the Submissions tab."}
                   </p>
                 </div>
 
@@ -678,7 +709,7 @@ export function ExamsTab({
                       type="number" min={1} max={10} value={form.attemptsAllowed}
                       onChange={(e) => setForm((f) => ({ ...f, attemptsAllowed: Math.max(1, Math.min(10, Number(e.target.value) || 1)) }))}
                     />
-                    <p className="text-[11px] text-muted-foreground">Editable anytime — even after submissions</p>
+                    <p className="text-[11px] text-muted-foreground">Editable anytime - even after submissions</p>
                   </div>
                   <div className="space-y-3 pt-1">
                     <div className="flex items-center justify-between gap-2">
@@ -692,14 +723,14 @@ export function ExamsTab({
                   </div>
                 </div>
 
-                {/* Result visibility — always editable, even for exams with submissions */}
+                {/* Result visibility - always editable, even for exams with submissions */}
                 <div className={`flex items-start justify-between gap-3 rounded-lg border p-3.5 ${form.showResultToStudent ? "border-emerald-200 bg-emerald-50/50" : "bg-muted/30"}`}>
                   <div className="min-w-0">
                     <Label className="text-sm font-medium">Show score to student after submission</Label>
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       {form.showResultToStudent
                         ? "Students see their score & percentage immediately after submitting."
-                        : "Recommended: students see only a confirmation — their score stays private until you push it to the results sheet."}
+                        : "Recommended: students see only a confirmation - their score stays private until you push it to the results sheet."}
                     </p>
                   </div>
                   <Switch
@@ -707,6 +738,64 @@ export function ExamsTab({
                     onCheckedChange={(v) => setForm((f) => ({ ...f, showResultToStudent: v }))}
                     className="mt-1 shrink-0"
                   />
+                </div>
+
+                {/* A31 - Theory Paper Mode: how THEORY questions in this exam are answered.
+                    Objectives (MCQ / True-False) are ALWAYS answered on the system. */}
+                <div className={`space-y-2.5 rounded-lg border p-3.5 ${form.theoryMode === "on_paper" ? "border-violet-200 bg-violet-50/40" : "bg-muted/30"}`}>
+                  <div>
+                    <Label className="text-sm font-medium">Theory paper mode</Label>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      How THEORY questions are answered. Objectives (MCQ / True-False) are always answered on the system and auto-scored.
+                    </p>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      disabled={limitedEdit}
+                      onClick={() => setForm((f) => ({ ...f, theoryMode: "typed" }))}
+                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                        form.theoryMode !== "on_paper"
+                          ? "border-indigo-300 bg-white ring-1 ring-indigo-200"
+                          : "border-border bg-white/60 hover:bg-muted/40"
+                      }`}
+                    >
+                      <Keyboard className="mt-0.5 size-4 shrink-0 text-indigo-600" />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium">Type in the portal</span>
+                        <span className="mt-0.5 block text-xs text-muted-foreground">
+                          Students type theory answers on the system; the teacher grades them online from the Submissions tab.
+                        </span>
+                      </span>
+                      {form.theoryMode !== "on_paper" && <Check className="ml-auto size-4 shrink-0 text-indigo-600" />}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={limitedEdit}
+                      onClick={() => setForm((f) => ({ ...f, theoryMode: "on_paper" }))}
+                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                        form.theoryMode === "on_paper"
+                          ? "border-violet-300 bg-white ring-1 ring-violet-200"
+                          : "border-border bg-white/60 hover:bg-muted/40"
+                      }`}
+                    >
+                      <PenLine className="mt-0.5 size-4 shrink-0 text-violet-600" />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium">Answer sheet on paper</span>
+                        <span className="mt-0.5 block text-xs text-muted-foreground">
+                          Section B shows the theory questions read-only on screen (exam-paper style). Students write on physical answer sheets - zero question-paper printing. Marks are entered per question from the Submissions tab.
+                        </span>
+                      </span>
+                      {form.theoryMode === "on_paper" && <Check className="ml-auto size-4 shrink-0 text-violet-600" />}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {limitedEdit
+                      ? "Theory mode is locked - this exam already has submissions."
+                      : form.theoryMode === "on_paper"
+                        ? "On-paper exams: students see Section B on their screen (or the projector) and write answers on paper. The answer sheet still needs the exam header and their name."
+                        : "Tip: choose on-paper mode to eliminate question-paper printing - one screen (or projector) replaces every printed copy."}
+                  </p>
                 </div>
               </div>
 
@@ -726,7 +815,7 @@ export function ExamsTab({
               <DialogHeader>
                 <DialogTitle>Pick Questions</DialogTitle>
                 <DialogDescription>
-                  Step 2 of 2 — {selectedPool} selected from the {form.subject} bank.
+                  Step 2 of 2 - {selectedPool} selected from the {form.subject} bank.
                   {form.questionCount > 0 && selectedPool >= form.questionCount
                     ? ` Each student receives ${form.questionCount}.`
                     : " Each student receives all selected questions."}
@@ -757,6 +846,15 @@ export function ExamsTab({
                 )}
               </div>
 
+              {form.theoryMode === "on_paper" && (
+                <div className="flex items-start gap-2 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-800">
+                  <PenLine className="mt-0.5 size-3.5 shrink-0" />
+                  <span>
+                    Theory Paper Mode is ON: THEORY questions in this exam are shown read-only on screen as Section B - students write the answers on paper answer sheets. Pick Objectives (MCQ / True-False) for the auto-scored Section A.
+                  </span>
+                </div>
+              )}
+
               <ScrollArea className="h-72 rounded-md border">
                 {bankLoading ? (
                   <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
@@ -771,7 +869,7 @@ export function ExamsTab({
                     <p className="text-xs text-muted-foreground">
                       {bankSearch
                         ? "Try a different word or clear the search."
-                        : `The bank has no ${form.subject} questions yet — add or generate them in the Question Bank tab (make sure the subject matches).`}
+                        : `The bank has no ${form.subject} questions yet - add or generate them in the Question Bank tab (make sure the subject matches).`}
                     </p>
                   </div>
                 ) : (
@@ -784,9 +882,9 @@ export function ExamsTab({
                           <div className="min-w-0 flex-1">
                             <p className="text-sm font-medium leading-snug">{q.text}</p>
                             <p className="mt-0.5 text-xs text-muted-foreground">
-                              {q.type === "MCQ" ? "MCQ" : "True/False"} · {q.marks} mark{q.marks > 1 ? "s" : ""}
-                              {q.subject ? ` · ${q.subject}` : ""}
-                              {q.class ? ` · ${q.class}` : " · any class"}
+                              {typeLabel(q.type)} | {q.marks} mark{q.marks > 1 ? "s" : ""}
+                              {q.subject ? ` | ${q.subject}` : ""}
+                              {q.class ? ` | ${q.class}` : " | any class"}
                             </p>
                           </div>
                           {checked && <Check className="size-4 shrink-0 text-emerald-600" />}
@@ -831,7 +929,7 @@ export function ExamsTab({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* A27 — printable question paper (review copy for the subject teacher) */}
+      {/* A27 - printable question paper (review copy for the subject teacher) */}
       {printExam && (
         <CbtExamPrint examId={printExam.id} onClose={() => setPrintExam(null)} />
       )}

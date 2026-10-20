@@ -1,20 +1,20 @@
 // src/app/api/cbt/exams/route.ts
-// CBT Exams — list & create (teacher/admin)
+// CBT Exams - list & create (teacher/admin)
 //
 // A18: This LIST route takes NO route context. It must NEVER destructure an
-// `id` from params — a stale copy of the [id] route pasted into this file
+// `id` from params - a stale copy of the [id] route pasted into this file
 // crashes with "Cannot destructure property 'id' of '(intermediate value)'",
 // which was the real exams-tab failure. Every response from this file now
-// carries an "x-cbt-drop: A18" header — if your error response does not
+// carries an "x-cbt-drop: A18" header - if your error response does not
 // include that header, the server is NOT running this file.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getTenantId, getUserId, isStaffRole, jsonError, resolveAssessmentTarget, loadAssessmentSettings } from "@/lib/cbt";
 
-console.log(">>> [CBT-PROOF] exams/route.ts — A26 loaded <<<");
+console.log(">>> [CBT-PROOF] exams/route.ts - A31 loaded <<<");
 
-const DROP = "A26";
+const DROP = "A31";
 
 /** Case/spacing-insensitive subject key so "Digital Technology " matches "digital technology" */
 function normSubject(s: string): string {
@@ -27,7 +27,7 @@ function tag(res: Response): Response {
     res.headers.set("x-cbt-drop", DROP);
     res.headers.set("cache-control", "no-store");
   } catch {
-    /* headers already sent — ignore */
+    /* headers already sent - ignore */
   }
   return res;
 }
@@ -37,7 +37,7 @@ async function validatedAssessmentType(tenantId: string, raw: unknown): Promise<
   if (raw === undefined || raw === null || raw === "") return { value: "" };
   const key = String(raw).toUpperCase();
   if (!["CA1", "CA2", "CA3", "EXAM"].includes(key)) {
-    return { error: "Invalid assessment type — choose 1st CA, 2nd CA, 3rd CA or Exam" };
+    return { error: "Invalid assessment type - choose 1st CA, 2nd CA, 3rd CA or Exam" };
   }
   const settings = await loadAssessmentSettings(tenantId);
   const target = resolveAssessmentTarget(key, settings);
@@ -75,7 +75,7 @@ export async function GET(request: Request) {
       },
     });
 
-    // A26 — subject scoping: TEACHER accounts only see exams for the subjects
+    // A26 - subject scoping: TEACHER accounts only see exams for the subjects
     // they teach (Teacher.subject, comma-separated). Admin / principal / staff
     // roles keep the full list. Matching is case/spacing-insensitive.
     let filterNote = "";
@@ -99,7 +99,7 @@ export async function GET(request: Request) {
         }
         return tag(NextResponse.json({ success: true, data: scoped, filterNote, scopedSubjects: mySubjects }));
       }
-      filterNote = "No subjects are set on your teacher profile — ask the admin to add the subjects you teach (Teachers → Edit → Subject).";
+      filterNote = "No subjects are set on your teacher profile - ask the admin to add the subjects you teach (Teachers -> Edit -> Subject).";
       return tag(NextResponse.json({ success: true, data: [], filterNote, scopedSubjects: [] }));
     }
 
@@ -124,8 +124,12 @@ export async function POST(request: Request) {
       title, description, subject, class: klass, session, term,
       durationMinutes, questionCount, shuffleQuestions, shuffleOptions,
       attemptsAllowed, startsAt, endsAt, questionIds, status, assessmentType,
-      showResultToStudent,
+      showResultToStudent, theoryMode,
     } = body;
+
+    // A31 - Theory Paper Mode: "typed" (default) | "on_paper". Unknown values
+    // silently fall back to "typed" so old clients can never corrupt the flag.
+    const safeTheoryMode = theoryMode === "on_paper" ? "on_paper" : "typed";
 
     if (!title?.trim()) return tag(jsonError("Exam title is required"));
     if (!subject?.trim()) return tag(jsonError("Subject is required"));
@@ -184,6 +188,7 @@ export async function POST(request: Request) {
         status: examStatus,
         assessmentType: assessment.value,
         showResultToStudent: !!showResultToStudent,
+        theoryMode: safeTheoryMode,
         createdBy: userId,
         createdByName: user.username || user.email || "Staff",
         questions: {

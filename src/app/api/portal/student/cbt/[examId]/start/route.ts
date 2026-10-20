@@ -2,16 +2,16 @@
 // Student starts (or resumes) a CBT attempt.
 // Builds the per-student paper: shuffle -> slice -> optional option shuffle.
 // Pausable clock: the attempt starts with remainingSeconds = exam duration and the
-// server only deducts time between confirmed pings — logging out or losing the
+// server only deducts time between confirmed pings - logging out or losing the
 // network pauses the timer. Correct answers NEVER leave the server.
-// A27: department scoping enforced here too — the list hides other departments'
+// A27: department scoping enforced here too - the list hides other departments'
 // exams, this blocks starting one by pasting a direct link.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { requireStudent, buildPaper, jsonError, tickAttempt, loadDepartmentScope, subjectInScope } from "@/lib/cbt";
 
-console.log(">>> [CBT-PROOF] portal/student/cbt/[examId]/start/route.ts — A27 loaded <<<");
+console.log(">>> [CBT-PROOF] portal/student/cbt/[examId]/start/route.ts - A31 loaded <<<");
 
 export async function POST(
   request: Request,
@@ -42,7 +42,7 @@ export async function POST(
     if (!exam) return jsonError("Exam not found or not published", 404);
     if (exam.class !== student.class) return jsonError("This exam is not for your class", 403);
 
-    // A27 — department scoping: a Science student cannot start a Commerce exam
+    // A27 - department scoping: a Science student cannot start a Commerce exam
     // (and vice versa) even by pasting the direct link. General subjects and
     // unregistered subjects pass; students with no department pass always.
     const scope = await loadDepartmentScope(student.tenantId, student.department);
@@ -53,7 +53,7 @@ export async function POST(
     if (now < exam.startsAt) return jsonError("This exam has not started yet", 403);
     if (now > exam.endsAt) return jsonError("This exam window has closed", 403);
 
-    // Resume if there is an in-progress attempt — advance the pausable clock first
+    // Resume if there is an in-progress attempt - advance the pausable clock first
     const inProgress = await db.cbtAttempt.findFirst({
       where: { tenantId: student.tenantId, examId, studentId: student.id, status: "IN_PROGRESS" },
     });
@@ -65,7 +65,7 @@ export async function POST(
       if (tick.expired) {
         return NextResponse.json({
           success: true,
-          data: { expired: true, attemptId: inProgress.id, message: "Time is up — this attempt was auto-submitted." },
+          data: { expired: true, attemptId: inProgress.id, message: "Time is up - this attempt was auto-submitted." },
         });
       }
       return NextResponse.json({
@@ -75,6 +75,7 @@ export async function POST(
           attemptId: inProgress.id,
           remainingSeconds: tick.remainingSeconds,
           showResultToStudent: exam.showResultToStudent,
+          theoryMode: (exam as unknown as { theoryMode?: string }).theoryMode || "typed", // A31
         },
       });
     }
@@ -121,8 +122,11 @@ export async function POST(
         remainingSeconds,
         paper, // safe: no correct answers included
         showResultToStudent: exam.showResultToStudent,
+        theoryMode: (exam as unknown as { theoryMode?: string }).theoryMode || "typed", // A31
         exam: {
           id: exam.id, title: exam.title, subject: exam.subject,
+          description: exam.description,
+          session: exam.session, term: exam.term, class: exam.class,
           durationMinutes: exam.durationMinutes,
           shuffleQuestions: exam.shuffleQuestions,
         },

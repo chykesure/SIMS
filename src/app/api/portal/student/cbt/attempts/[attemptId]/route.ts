@@ -7,7 +7,7 @@
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { requireStudent, parsePaper, tickAttempt } from "@/lib/cbt";
+import { requireStudent, parsePaper, theoryTotalOf, tickAttempt } from "@/lib/cbt";
 
 export async function GET(
   request: Request,
@@ -25,7 +25,7 @@ export async function GET(
       where: { id: attemptId, tenantId: student.tenantId, studentId: student.id },
       include: {
         answers: true,
-        exam: { select: { id: true, title: true, subject: true, durationMinutes: true, endsAt: true, showResultToStudent: true } },
+        exam: { select: { id: true, title: true, subject: true, durationMinutes: true, endsAt: true, showResultToStudent: true, theoryMode: true } },
       },
     });
     if (!attempt) {
@@ -57,6 +57,7 @@ export async function GET(
         savedAnswers[a.questionId] = a.selectedIndex;
         if (a.answerText) savedTextAnswers[a.questionId] = a.answerText;
       }
+
       return NextResponse.json({
         success: true,
         data: {
@@ -66,7 +67,9 @@ export async function GET(
           remainingSeconds: tick.remainingSeconds,
           paper: parsePaper(attempt.paper), // safe: no answers included
           savedAnswers,
+          savedTextAnswers,
           showResultToStudent: attempt.exam.showResultToStudent,
+          theoryMode: (attempt.exam as unknown as { theoryMode?: string }).theoryMode || "typed", // A31
           exam: attempt.exam,
         },
       });
@@ -75,6 +78,7 @@ export async function GET(
     // SUBMITTED -> result summary (score withheld unless the exam shows results)
     const showResult = attempt.exam.showResultToStudent;
     const percentage = attempt.totalMarks > 0 ? Math.round((attempt.score / attempt.totalMarks) * 1000) / 10 : 0;
+    const tTotal = theoryTotalOf(parsePaper(attempt.paper));
     return NextResponse.json({
       success: true,
       data: {
@@ -82,12 +86,12 @@ export async function GET(
         autoSubmitted: attempt.autoSubmitted,
         result: showResult
           ? {
-            score: attempt.score,
-            totalMarks: attempt.totalMarks,
-            percentage,
-            theoryPending: tTotal > 0 && attempt.theoryAwarded === null,
-            theoryTotal: tTotal,
-          }
+              score: attempt.score,
+              totalMarks: attempt.totalMarks,
+              percentage,
+              theoryPending: tTotal > 0 && attempt.theoryAwarded === null,
+              theoryTotal: tTotal,
+            }
           : null,
         resultHidden: !showResult,
         exam: attempt.exam,

@@ -2,6 +2,7 @@
 // Auto-save a single answer while the attempt is in progress.
 // Every save also advances the pausable exam clock (acts as an activity ping).
 // Validates the question belongs to the served paper and the index to its options.
+// A28 - THEORY questions save typed text (answerText) instead of an option index.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -21,7 +22,7 @@ export async function POST(
 
     const attempt = await db.cbtAttempt.findFirst({
       where: { id: attemptId, tenantId: student.tenantId, studentId: student.id },
-      include: { exam: { select: { endsAt: true } } },
+      include: { exam: true }, // A31: full exam row so the theory-mode guard can read theoryMode
     });
     if (!attempt) return NextResponse.json({ success: false, message: "Attempt not found" }, { status: 404 });
 
@@ -30,10 +31,10 @@ export async function POST(
       return NextResponse.json({ success: false, message: "This attempt has already been submitted" }, { status: 409 });
     }
 
-    // Advance the pausable clock — if time is up, answers can no longer be saved
+    // Advance the pausable clock - if time is up, answers can no longer be saved
     const tick = await tickAttempt(attempt, attempt.exam.endsAt, now);
     if (tick.expired) {
-      return NextResponse.json({ success: false, message: "Time is up — answers can no longer be saved" }, { status: 410 });
+      return NextResponse.json({ success: false, message: "Time is up - answers can no longer be saved" }, { status: 410 });
     }
 
     const body = await request.json();
@@ -44,10 +45,20 @@ export async function POST(
     const item = paper.find((p) => p.id === questionId);
     if (!item) return NextResponse.json({ success: false, message: "Question is not part of this attempt" }, { status: 400 });
 
-        const isTheory = (item.type || "").toUpperCase() === "THEORY";
+    const isTheory = (item.type || "").toUpperCase() === "THEORY";
+
+    // A31 - Theory Paper Mode: on-paper exams reject typed theory answers.
+    // Section B is read on screen and written on the physical answer sheet.
+    const examTheoryMode = (attempt.exam as unknown as { theoryMode?: string }).theoryMode || "typed";
+    if (isTheory && examTheoryMode === "on_paper") {
+      return NextResponse.json(
+        { success: false, message: "This exam's theory section is answered on paper - read Section B and write your answers on the answer sheet given to you." },
+        { status: 400 }
+      );
+    }
 
     if (isTheory) {
-      // A28 — theory answer: typed text, kept verbatim for the teacher to grade
+      // A28 - theory answer: typed text, kept verbatim for the teacher to grade
       const text = typeof answerText === "string" ? answerText.slice(0, 5000) : "";
       await db.cbtAnswer.upsert({
         where: { attemptId_questionId: { attemptId, questionId } },

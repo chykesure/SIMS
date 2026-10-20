@@ -4,8 +4,14 @@
 // TIMER MODEL: the server keeps remainingSeconds on the attempt and only deducts
 // time between confirmed pings (answer saves + a 20s heartbeat). If the student
 // logs out, closes the tab or loses the network, no pings arrive and the clock
-// pauses automatically — on re-login they continue exactly where they stopped.
+// pauses automatically - on re-login they continue exactly where they stopped.
 // While disconnected the local countdown pauses too (Reconnecting badge).
+// A28 - THEORY questions: students type their answer in a text box (auto-saved);
+// the theory part is graded manually by the teacher after submission.
+// A31 - Theory Paper Mode: in "on_paper" exams the paper is organized like the real
+// thing - Section A Objectives (answered on the system, auto-scored) and Section B
+// Theory (a read-only exam-paper display; students write on physical answer sheets).
+// In the default "typed" mode the runner behaves exactly as before (one mixed list).
 
 "use client";
 
@@ -13,7 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   ArrowLeft, ArrowRight, AlarmClock, Check, CloudUpload, Loader2, Trophy, TimerOff, ListChecks,
-  ShieldCheck, WifiOff,
+  ShieldCheck, WifiOff, Keyboard, FileText, PenLine,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -42,6 +48,10 @@ interface RunnerExamMeta {
   title: string;
   subject: string;
   durationMinutes: number;
+  description?: string; // A31 - used as the Section B instructions text
+  session?: string;
+  term?: string;
+  class?: string;
 }
 
 interface StartData {
@@ -53,13 +63,15 @@ interface StartData {
   resumed?: boolean;
   expired?: boolean;
   message?: string;
+  savedTextAnswers?: Record<string, string>;
+  theoryMode?: string; // A31: "typed" | "on_paper"
 }
 
 interface ResultData {
   score: number;
   totalMarks: number;
   percentage: number;
-  theoryPending?: boolean;
+  theoryPending?: boolean; // A28 - theory part awaits teacher grading
 }
 
 type Phase = "starting" | "taking" | "submitting" | "result";
@@ -88,13 +100,17 @@ export function CbtRunner({
   const [exam, setExam] = useState<RunnerExamMeta | null>(null);
   const [paper, setPaper] = useState<PaperItem[]>([]);
   const [answers, setAnswers] = useState<Record<string, number>>({});
-  // A28 — typed theory answers (questionId -> text)
+  // A28 - typed theory answers (questionId -> text)
   const [textAnswers, setTextAnswers] = useState<Record<string, string>>({});
   const theorySaveTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const [current, setCurrent] = useState(0);
 
+  // A31 - Theory Paper Mode: "on_paper" = Section B theory is a read-only paper display
+  const [theoryMode, setTheoryMode] = useState<"typed" | "on_paper">("typed");
+  const [sectionView, setSectionView] = useState<"objectives" | "theory">("objectives");
+
   const [remaining, setRemaining] = useState<number>(0);
-  const [offline, setOffline] = useState(false); // connection lost — clock paused
+  const [offline, setOffline] = useState(false); // connection lost - clock paused
   const [savingMap, setSavingMap] = useState<Record<string, "saving" | "saved">>({});
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [result, setResult] = useState<ResultData | null>(null);
@@ -133,11 +149,14 @@ export function CbtRunner({
         if (!res.ok || !json.success) throw new Error(json.message || "Failed to resume");
         const d = json.data;
         if (d.state === "submitted") {
+          // A31 - the submitted resume response carries the exam row; read the mode from it
+          setTheoryMode((d.theoryMode ?? d.exam?.theoryMode) === "on_paper" ? "on_paper" : "typed");
           setResult(d.result ?? null);
           setResultHidden(!d.result);
           setAutoSubmitted(!!d.autoSubmitted);
           setPhase("result");
         } else {
+          setTheoryMode(d.theoryMode === "on_paper" ? "on_paper" : "typed"); // A31
           hydrate({
             attemptId: d.attemptId,
             remainingSeconds: d.remainingSeconds,
@@ -163,7 +182,7 @@ export function CbtRunner({
         if (!res.ok || !json.success) throw new Error(json.message || "Failed to start");
         const d: StartData = json.data;
         if (d.expired || d.resumed) {
-          // raced into resume/expiry — hand back to the list view
+          // raced into resume/expiry - hand back to the list view
           toast.info(d.message || "Resuming your attempt...");
           onExit();
           return;
@@ -179,6 +198,8 @@ export function CbtRunner({
     setAttemptId(d.attemptId);
     setExam(d.exam || null);
     setPaper(d.paper || []);
+    setTheoryMode(d.theoryMode === "on_paper" ? "on_paper" : "typed"); // A31
+    setSectionView("objectives"); // A31 - always start on Section A
     adoptRemaining(d.remainingSeconds || 0);
     markOnline();
     setPhase("taking");
@@ -198,7 +219,7 @@ export function CbtRunner({
       setResultHidden(!json.data.result);
       setAutoSubmitted(auto);
       setPhase("result");
-      if (auto) toast.warning("Time is up — your test was submitted automatically.");
+      if (auto) toast.warning("Time is up - your test was submitted automatically.");
     } catch (error) {
       submittedRef.current = false;
       setPhase("taking");
@@ -206,6 +227,14 @@ export function CbtRunner({
       toast.error(error instanceof Error ? error.message : "Failed to submit");
     }
   }, [attemptId, markOffline]);
+
+  // submit wrapper that first cancels pending theory debounce timers -
+  // the in-memory text is already in state and the last save has almost
+  // certainly landed (900ms debounce); flushed saves resume via savedTextAnswers.
+  const submitNow = (auto: boolean) => {
+    flushTheorySaves();
+    doSubmit(auto);
+  };
 
   // ---------- pausable timer (server heartbeat is the source of truth) ----------
 
@@ -226,7 +255,7 @@ export function CbtRunner({
         if (d.remainingSeconds <= 0) doSubmit(true);
       }
     } catch {
-      // Network problem — pause the local countdown; the server clock is paused
+      // Network problem - pause the local countdown; the server clock is paused
       // too (it only deducts between confirmed pings), so no time is lost.
       markOffline();
     }
@@ -238,7 +267,7 @@ export function CbtRunner({
     return () => clearInterval(t);
   }, [phase, ping]);
 
-  // local 1s countdown — paused while disconnected
+  // local 1s countdown - paused while disconnected
   useEffect(() => {
     if (phase !== "taking") return;
     const t = setInterval(() => {
@@ -279,7 +308,7 @@ export function CbtRunner({
         const json = await res.json();
         if (!res.ok || !json.success) throw new Error(json.message || "Save failed");
         markOnline();
-        // answer saves double as clock pings — re-sync the countdown
+        // answer saves double as clock pings - re-sync the countdown
         if (typeof json.data?.remainingSeconds === "number") adoptRemaining(json.data.remainingSeconds);
         setSavingMap((m) => ({ ...m, [questionId]: "saved" }));
       } catch {
@@ -288,17 +317,17 @@ export function CbtRunner({
           return rest;
         });
         markOffline();
-        toast.error("Could not save that answer — check your connection and try again.");
+        toast.error("Could not save that answer - check your connection and try again.");
       }
     })();
   };
 
-  // A28 — theory answers: debounced auto-save 900ms after typing stops
-  const theoryAnswered = (id: string) => !!textAnswers[id] && textAnswers[id].trim().length > 0;
+  // A28 - theory answers: debounced auto-save 900ms after the typing stops
   const typeTheoryAnswer = (questionId: string, text: string) => {
     if (!attemptId) return;
     setTextAnswers((t) => ({ ...t, [questionId]: text }));
     setSavingMap((m) => ({ ...m, [questionId]: "saving" }));
+
     const timer = theorySaveTimers.current[questionId];
     if (timer) clearTimeout(timer);
     theorySaveTimers.current[questionId] = setTimeout(async () => {
@@ -314,17 +343,23 @@ export function CbtRunner({
         if (typeof json.data?.remainingSeconds === "number") adoptRemaining(json.data.remainingSeconds);
         setSavingMap((m) => ({ ...m, [questionId]: "saved" }));
       } catch {
-        setSavingMap((m) => { const { [questionId]: _drop, ...rest } = m; return rest; });
+        setSavingMap((m) => {
+          const { [questionId]: _drop, ...rest } = m;
+          return rest;
+        });
         markOffline();
-        toast.error("Could not save your theory answer — check your connection and try again.");
+        toast.error("Could not save your theory answer - check your connection and try again.");
       }
     }, 900);
   };
+
+  // flush any pending theory save right before submitting
+  const theoryAnswered = (id: string) => !!textAnswers[id] && textAnswers[id].trim().length > 0;
   const flushTheorySaves = () => {
-    Object.values(theorySaveTimers.current).forEach((t) => clearTimeout(t));
+    const timers = theorySaveTimers.current;
+    Object.values(timers).forEach((t) => clearTimeout(t));
     theorySaveTimers.current = {};
   };
-  const submitNow = (auto: boolean) => { flushTheorySaves(); doSubmit(auto); };
 
   // ---------- render ----------
 
@@ -365,10 +400,22 @@ export function CbtRunner({
         <Card className="w-full max-w-sm border shadow-sm">
           <CardContent className="space-y-2 p-6 text-center">
             {result ? (
-              <>
-                <p className="text-4xl font-bold">{result.percentage}%</p>
-                <p className="text-sm text-muted-foreground">{result.score} out of {result.totalMarks} marks</p>
-              </>
+              result.theoryPending ? (
+                <>
+                  <p className="text-base font-semibold">Objectives graded: {result.score}/{result.totalMarks}</p>
+                  <Badge variant="outline" className="bg-violet-50 text-violet-700">Theory grading in progress</Badge>
+                  <p className="text-sm text-muted-foreground">
+                    {theoryMode === "on_paper"
+                      ? "Your Section B theory answers were written on the answer sheet - your teacher will mark them and your final score appears on your result sheet once the school releases it."
+                      : "Your typed (theory) answers will be graded by your teacher. Your final score appears on your result sheet once the theory part is marked and the school releases it."}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-4xl font-bold">{result.percentage}%</p>
+                  <p className="text-sm text-muted-foreground">{result.score} out of {result.totalMarks} marks</p>
+                </>
+              )
             ) : (
               <>
                 <p className="text-base font-semibold">Score hidden by your school</p>
@@ -379,7 +426,7 @@ export function CbtRunner({
               </>
             )}
             {autoSubmitted && (
-              <Badge variant="outline" className="bg-amber-50 text-amber-700">Auto-submitted — time expired</Badge>
+              <Badge variant="outline" className="bg-amber-50 text-amber-700">Auto-submitted - time expired</Badge>
             )}
           </CardContent>
         </Card>
@@ -397,12 +444,20 @@ export function CbtRunner({
     );
   }
 
-  const item = paper[current];
-  const isTheoryItem = !!item && (item.type || "").toUpperCase() === "THEORY";
-  const answeredCount = paper.filter((p) =>
-    (p.type || "").toUpperCase() === "THEORY" ? theoryAnswered(p.id) : answers[p.id] !== undefined && answers[p.id] >= 0
+  // A31 - Theory Paper Mode: split the paper into Section A (objectives, answered on
+  // the system) and Section B (theory). In "typed" mode the answerable list stays the
+  // whole mixed paper exactly as before; in "on_paper" mode only objectives are answerable.
+  const onPaper = theoryMode === "on_paper";
+  const objectiveItems = paper.filter((p) => (p.type || "").toUpperCase() !== "THEORY");
+  const theoryItems = paper.filter((p) => (p.type || "").toUpperCase() === "THEORY");
+  const list = onPaper ? objectiveItems : paper; // the answerable list
+  const item = list[current];
+  const isTheoryItem = !!item && !onPaper && (item.type || "").toUpperCase() === "THEORY";
+  const answeredCount = list.filter((p) =>
+    !onPaper && (p.type || "").toUpperCase() === "THEORY" ? theoryAnswered(p.id) : answers[p.id] !== undefined && answers[p.id] >= 0
   ).length;
-  const progressPct = paper.length ? Math.round((answeredCount / paper.length) * 100) : 0;
+  const answerableTotal = onPaper ? objectiveItems.length : paper.length;
+  const progressPct = answerableTotal ? Math.round((answeredCount / answerableTotal) * 100) : 0;
   const lowTime = remaining <= 60;
 
   return (
@@ -412,12 +467,16 @@ export function CbtRunner({
         <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
           <div className="min-w-0">
             <h2 className="truncate text-sm font-bold sm:text-base">{exam?.title || "Test"}</h2>
-            <p className="text-xs text-muted-foreground">{exam?.subject} · {paper.length} questions</p>
+            <p className="text-xs text-muted-foreground">
+              {onPaper
+                ? `${exam?.subject || ""} | ${objectiveItems.length} objectives | ${theoryItems.length} theory (Section B on paper)`
+                : `${exam?.subject || ""} | ${paper.length} questions`}
+            </p>
           </div>
           <div className="flex items-center gap-3">
             {offline && (
               <Badge variant="outline" className="gap-1 border-amber-200 bg-amber-50 text-amber-700">
-                <WifiOff className="size-3" /> Reconnecting — timer paused
+                <WifiOff className="size-3" /> Reconnecting - timer paused
               </Badge>
             )}
             <div className={`flex items-center gap-2 rounded-lg px-3 py-1.5 font-mono text-lg font-bold ${lowTime ? "bg-red-50 text-red-600" : "bg-muted"}`}>
@@ -434,16 +493,134 @@ export function CbtRunner({
       {/* Progress */}
       <div className="flex items-center gap-3">
         <Progress value={progressPct} className="h-2 flex-1" />
-        <span className="text-xs text-muted-foreground">{answeredCount}/{paper.length} answered</span>
+        <span className="text-xs text-muted-foreground">
+          {onPaper ? `${answeredCount}/${answerableTotal} objectives answered` : `${answeredCount}/${paper.length} answered`}
+        </span>
       </div>
 
+      {/* A31 - Section switcher (on-paper exams with theory questions only) */}
+      {onPaper && theoryItems.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-lg border bg-muted/40 p-1">
+            <button
+              type="button"
+              onClick={() => setSectionView("objectives")}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                sectionView === "objectives" ? "bg-white text-indigo-700 shadow-sm ring-1 ring-indigo-200" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Keyboard className="size-3.5" /> Section A - Objectives ({objectiveItems.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSectionView("theory")}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                sectionView === "theory" ? "bg-white text-violet-700 shadow-sm ring-1 ring-violet-200" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <FileText className="size-3.5" /> Section B - Theory ({theoryItems.length})
+            </button>
+          </div>
+          <span className="text-xs text-muted-foreground">
+            Section B is read-only: read the questions on screen and write your answers on the answer sheet given to you.
+          </span>
+        </div>
+      )}
+
       <div className="grid gap-4 lg:grid-cols-[1fr_240px]">
+        {onPaper && sectionView === "theory" ? (
+          <>
+            {/* A31 - Section B: read-only exam-paper display (WAEC/NECO style) */}
+            <Card className="border shadow-sm">
+              <CardContent className="p-5 sm:p-8">
+                <div className="mx-auto max-w-3xl">
+                  {/* Paper header */}
+                  <div className="border-b-2 border-foreground/70 pb-4 text-center">
+                    <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+                      {[exam?.subject, exam?.term, exam?.session ? `${exam.session} Session` : ""].filter(Boolean).join(" | ")}
+                    </p>
+                    <h1 className="mt-1 text-lg font-bold uppercase sm:text-xl">{exam?.title || "Theory Paper"}</h1>
+                    <p className="mt-1 text-sm font-semibold">Section B - Theory</p>
+                    <p className="text-xs text-muted-foreground">Time allowed: {exam?.durationMinutes ?? 0} minutes (shared with Section A)</p>
+                  </div>
+
+                  {/* Instructions box */}
+                  <div className="mt-4 rounded-md border-2 border-dashed bg-muted/30 p-4">
+                    <p className="text-xs font-bold uppercase tracking-wide">Instructions</p>
+                    <p className="mt-1 whitespace-pre-line text-sm leading-relaxed">
+                      {exam?.description?.trim()
+                        ? exam.description
+                        : "1. Write your name, class and the exam title on the answer sheet given to you.\n"
+                          + "2. Read each question carefully before writing your answer.\n"
+                          + "3. Write your answers in ink on the answer sheet - do NOT type them into the system.\n"
+                          + "4. The marks for each question (or part) are shown in brackets."}
+                    </p>
+                  </div>
+
+                  {/* Questions - read-only, no inputs anywhere */}
+                  <ol className="mt-6 space-y-6">
+                    {theoryItems.map((q, qi) => (
+                      <li key={q.id} id={`theory-q-${qi}`} className="scroll-mt-24">
+                        <div className="flex items-start gap-3">
+                          <span className="text-[15px] font-semibold">{qi + 1}.</span>
+                          <div className="min-w-0 flex-1">
+                            <p className="whitespace-pre-line text-[15px] leading-relaxed">{q.text}</p>
+                            {q.image && (
+                              <div className="mt-2 flex justify-center rounded-lg border bg-white p-2">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img src={q.image} alt={`Question ${qi + 1} diagram`} className="max-h-72 max-w-full rounded object-contain" />
+                              </div>
+                            )}
+                          </div>
+                          <span className="shrink-0 text-sm font-semibold text-muted-foreground">[{q.marks} mark{q.marks > 1 ? "s" : ""}]</span>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+
+                  <div className="mt-8 border-t pt-4 text-center text-xs text-muted-foreground">
+                    End of Section B - write all your answers on the answer sheet. Your teacher will mark it after the exam.
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Section B jump list */}
+            <Card className="order-first border shadow-sm lg:order-none">
+              <CardContent className="p-4">
+                <p className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                  <PenLine className="size-3.5" /> Theory questions
+                </p>
+                <div className="grid grid-cols-8 gap-1.5 lg:grid-cols-5">
+                  {theoryItems.map((q, qi) => (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => document.getElementById(`theory-q-${qi}`)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+                      className="flex size-8 items-center justify-center rounded-md bg-violet-100 text-xs font-semibold text-violet-700 transition-colors hover:bg-violet-200"
+                      title={`Read question ${qi + 1}`}
+                    >
+                      {qi + 1}
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-3 space-y-1 border-t pt-3 text-[11px] text-muted-foreground">
+                  <p className="font-semibold">Section B is read-only.</p>
+                  <p>Read the questions and write your answers on the paper answer sheet.</p>
+                </div>
+              </CardContent>
+            </Card>
+          </>
+        ) : (
+          <>
         {/* Question */}
         {item && (
           <Card className="border shadow-sm">
             <CardContent className="space-y-4 p-5">
               <div className="flex items-center justify-between">
-                <Badge variant="outline">Question {current + 1} of {paper.length}</Badge>
+                <Badge variant="outline">
+                  {onPaper ? `Section A | Question ${current + 1} of ${list.length}` : `Question ${current + 1} of ${list.length}`}
+                </Badge>
                 <span className="flex items-center gap-1 text-xs text-muted-foreground">
                   {savingMap[item.id] === "saving" ? (
                     <><CloudUpload className="size-3.5 animate-pulse" /> saving...</>
@@ -452,7 +629,7 @@ export function CbtRunner({
                   ) : (
                     "not answered"
                   )}
-                  {" · "}{item.marks} mark{item.marks > 1 ? "s" : ""}
+                  {" | "}{item.marks} mark{item.marks > 1 ? "s" : ""}
                 </span>
               </div>
 
@@ -475,24 +652,24 @@ export function CbtRunner({
                     disabled={phase !== "taking"}
                   />
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>Theory question — your teacher will grade this part manually.</span>
+                    <span>Theory question - your teacher will grade this part manually.</span>
                     <span>{(textAnswers[item.id] || "").trim().split(/\s+/).filter(Boolean).length} words</span>
                   </div>
                 </div>
               ) : (
                 <RadioGroup
-                  key={item.id}
-                  value={answers[item.id] !== undefined ? String(answers[item.id]) : ""}
+                  value={answers[item.id] !== undefined ? String(answers[item.id]) : undefined}
                   onValueChange={(v) => pickAnswer(item.id, Number(v))}
                   className="gap-2.5"
                 >
                   {item.options.map((opt, i) => (
                     <Label
                       key={i}
-                      className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 text-sm font-normal transition-colors ${answers[item.id] === i
-                        ? "border-indigo-300 bg-indigo-50 ring-1 ring-indigo-200"
-                        : "hover:bg-muted/60"
-                        }`}
+                      className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 text-sm font-normal transition-colors ${
+                        answers[item.id] === i
+                          ? "border-indigo-300 bg-indigo-50 ring-1 ring-indigo-200"
+                          : "hover:bg-muted/60"
+                      }`}
                     >
                       <RadioGroupItem value={String(i)} className="mt-0.5" />
                       <span>
@@ -510,8 +687,8 @@ export function CbtRunner({
                 </Button>
                 <Button
                   variant="outline"
-                  onClick={() => setCurrent((c) => Math.min(paper.length - 1, c + 1))}
-                  disabled={current === paper.length - 1}
+                  onClick={() => setCurrent((c) => Math.min(list.length - 1, c + 1))}
+                  disabled={current === list.length - 1}
                 >
                   Next <ArrowRight className="size-4" />
                 </Button>
@@ -520,26 +697,42 @@ export function CbtRunner({
           </Card>
         )}
 
+        {onPaper && !item && objectiveItems.length === 0 && (
+          <Card className="border shadow-sm">
+            <CardContent className="flex flex-col items-center gap-2 py-12 text-center">
+              <FileText className="size-8 text-muted-foreground/40" />
+              <p className="text-sm font-medium">No objectives in this exam</p>
+              <p className="max-w-sm text-xs text-muted-foreground">
+                This exam is all theory - open Section B above, read the questions and write your answers on the answer sheet.
+              </p>
+            </CardContent>
+          </Card>
+        )}
+
         {/* Palette */}
         <Card className="order-first border shadow-sm lg:order-none">
           <CardContent className="p-4">
             <p className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
-              <ListChecks className="size-3.5" /> Question palette
+              <ListChecks className="size-3.5" /> {onPaper ? "Section A palette" : "Question palette"}
             </p>
             <div className="grid grid-cols-8 gap-1.5 lg:grid-cols-5">
-              {paper.map((p, i) => {
+              {list.map((p, i) => {
                 const isTheoryQ = (p.type || "").toUpperCase() === "THEORY";
                 const answered = isTheoryQ ? theoryAnswered(p.id) : answers[p.id] !== undefined && answers[p.id] >= 0;
                 return (
                   <button
                     key={p.id}
                     onClick={() => setCurrent(i)}
-                    className={`flex size-8 items-center justify-center rounded-md text-xs font-semibold transition-colors ${i === current
-                      ? "bg-indigo-600 text-white ring-2 ring-indigo-300"
-                      : answered
-                        ? (isTheoryQ ? "bg-violet-100 text-violet-700" : "bg-emerald-100 text-emerald-700")
-                        : "bg-muted text-muted-foreground hover:bg-muted/70"
-                      }`}
+                    className={`flex size-8 items-center justify-center rounded-md text-xs font-semibold transition-colors ${
+                      i === current
+                        ? "bg-indigo-600 text-white ring-2 ring-indigo-300"
+                        : answered
+                          ? isTheoryQ
+                            ? "bg-violet-100 text-violet-700"
+                            : "bg-emerald-100 text-emerald-700"
+                          : "bg-muted text-muted-foreground hover:bg-muted/70"
+                    }`}
+                    title={isTheoryQ ? "Theory question (typed answer)" : "Objective question"}
                   >
                     {i + 1}
                   </button>
@@ -547,11 +740,16 @@ export function CbtRunner({
               })}
             </div>
             <div className="mt-3 space-y-1 border-t pt-3 text-[11px] text-muted-foreground">
-              <p><span className="mr-1.5 inline-block size-2 rounded-full bg-emerald-400 align-middle" />answered</p>
+              <p><span className="mr-1.5 inline-block size-2 rounded-full bg-emerald-400 align-middle" />objective answered</p>
+              {!onPaper && (
+                <p><span className="mr-1.5 inline-block size-2 rounded-full bg-violet-400 align-middle" />theory answered (typed)</p>
+              )}
               <p><span className="mr-1.5 inline-block size-2 rounded-full bg-muted-foreground/40 align-middle" />not answered</p>
             </div>
           </CardContent>
         </Card>
+          </>
+        )}
       </div>
 
       {/* Submit confirm */}
@@ -560,9 +758,19 @@ export function CbtRunner({
           <AlertDialogHeader>
             <AlertDialogTitle>Submit your test?</AlertDialogTitle>
             <AlertDialogDescription>
-              You have answered <strong>{answeredCount}</strong> of <strong>{paper.length}</strong> questions.
-              {answeredCount < paper.length && " Unanswered questions are marked wrong."}
-              {" "}Once submitted, you cannot change your answers.
+              {onPaper ? (
+                <>
+                  You have answered <strong>{answeredCount}</strong> of <strong>{answerableTotal}</strong> objective questions.
+                  {" "}Before submitting, make sure every Section B theory answer has been written on the answer sheet - theory cannot be entered after submitting.
+                  {answeredCount < answerableTotal && " Unanswered objective questions are marked wrong."}
+                </>
+              ) : (
+                <>
+                  You have answered <strong>{answeredCount}</strong> of <strong>{paper.length}</strong> questions.
+                  {answeredCount < paper.length && " Unanswered objective questions are marked wrong."}
+                  {" "}Once submitted, you cannot change your answers.
+                </>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

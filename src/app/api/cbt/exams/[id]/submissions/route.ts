@@ -1,5 +1,7 @@
 // src/app/api/cbt/exams/[id]/submissions/route.ts
 // Teacher/admin view of a specific exam's attempts + performance stats
+// A28 - every attempt row carries theoryTotal + theoryPending so the
+// Submissions tab can show which students are waiting for theory grading.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -27,7 +29,7 @@ export async function GET(
     });
 
     // Exam total marks = sum of marks of the questions served per attempt may differ
-    // (questionCount slice) — use each attempt's own totalMarks.
+    // (questionCount slice) - use each attempt's own totalMarks.
     const submitted = attempts.filter((a) => a.status === "SUBMITTED");
     const scores = submitted.map((a) => (a.totalMarks > 0 ? (a.score / a.totalMarks) * 100 : 0));
     const avg = scores.length ? scores.reduce((s, v) => s + v, 0) / scores.length : 0;
@@ -47,6 +49,7 @@ export async function GET(
           id: exam.id, title: exam.title, subject: exam.subject, class: exam.class,
           session: exam.session, term: exam.term, status: exam.status,
           assessmentType: exam.assessmentType,
+          theoryMode: (exam as unknown as { theoryMode?: string }).theoryMode || "typed", // A31
           durationMinutes: exam.durationMinutes, attemptsAllowed: exam.attemptsAllowed,
           questionCount: exam.questionCount, questionPool: exam._count.questions,
           startsAt: exam.startsAt, endsAt: exam.endsAt,
@@ -77,7 +80,7 @@ export async function GET(
             percentage: a.totalMarks > 0 ? Math.round((a.score / a.totalMarks) * 1000) / 10 : 0,
             answeredCount: a._count.answers,
             paperCount: parsePaper(a.paper).length,
-            // A28 — theory grading state
+            // A28 - theory grading state
             theoryTotal: tTotal,
             theoryPending: a.status === "SUBMITTED" && tTotal > 0 && a.theoryAwarded === null,
             theoryAwarded: a.theoryAwarded,

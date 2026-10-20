@@ -1084,6 +1084,7 @@ model CbtExam {
   status           CbtExamStatus @default(DRAFT)
   assessmentType   String  @default("") // "", "CA1", "CA2", "CA3", "EXAM" - maps score into the matching ExamScore column (from School Settings CA Assessment)
   showResultToStudent Boolean @default(false) // when false, students never see their score - admin pushes to results instead
+  theoryMode       String  @default("typed") // A31 Theory Paper Mode: "typed" = students type theory answers in the portal | "on_paper" = theory shown as a read-only paper display, answers written on physical answer sheets (zero printing)
   createdBy        String @default("")
   createdByName    String @default("")
   createdAt        DateTime @default(now())

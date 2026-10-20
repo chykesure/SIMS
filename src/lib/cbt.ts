@@ -1,17 +1,17 @@
 // src/lib/cbt.ts
-// Shared helpers for the CBT engine — paper assembly, grading, validation.
+// Shared helpers for the CBT engine - paper assembly, grading, validation.
 // SECURITY MODEL:
 //   - `paper` (served to students) NEVER contains correct answers.
 //   - `answerKey` (server-only) holds correctIndex + marks per question.
 //   - Timer is a server-tracked pausable countdown (remainingSeconds) that only
-//     runs between confirmed pings — logout / network loss pauses it; the client
+//     runs between confirmed pings - logout / network loss pauses it; the client
 //     timer is cosmetic.
 
 import { db } from "@/lib/db";
 import type { CbtAnswer, CbtAttempt, CbtExam, Prisma } from "@prisma/client";
 
 // ============================================================
-// RESULTS SYNC — pipe graded CBT scores into ExamScore so they
+// RESULTS SYNC - pipe graded CBT scores into ExamScore so they
 // appear on the broadsheet / report card automatically.
 // The target column + max mark come from School Settings
 // (CA Assessment settings): CA1 -> firstCa, CA2 -> secondCa,
@@ -46,7 +46,7 @@ export interface PaperItem {
   id: string;
   text: string;
   type: string; // "MCQ" | "TRUE_FALSE" | "THEORY"
-  options: string[]; // THEORY → [] (answered with typed text)
+  options: string[]; // THEORY -> [] (answered with typed text)
   marks: number;
   image?: string; // optional diagram / equation image (e.g. maths drawings)
 }
@@ -57,19 +57,38 @@ export type AnswerKey = Record<string, { correctIndex: number; marks: number; mo
  * Build a per-student paper from the exam's linked questions.
  * Applies: question shuffle, questionCount slice, option shuffle.
  * The answerKey maps questionId -> { correctIndex, marks } (post-shuffle options).
- * A28 — THEORY questions carry their marking guide in the SERVER-ONLY answerKey
+ * A28 - THEORY questions carry their marking guide in the SERVER-ONLY answerKey
  * (modelAnswer) and never in the paper the student receives.
+ * A31 - Theory Paper Mode ("on_paper" exams): shuffling and the questionCount
+ * slice apply to OBJECTIVES only. Every THEORY question is always included, in
+ * exam order, so every student sees the IDENTICAL Section B - the teacher can
+ * grade one class-wide answer script. Objectives always come first (Section A),
+ * theory last (Section B) in both modes.
  */
 export function buildPaper(
   exam: CbtExam,
   questions: { id: string; text: string; type: string; options: unknown; correctIndex: number; marks: number; image?: string; modelAnswer?: string }[]
 ): { paper: PaperItem[]; answerKey: AnswerKey } {
-  let pool = [...questions];
+  // Cast keeps this file compiling even before `prisma generate` picks up the
+  // new theoryMode column - older clients just read undefined (= "typed").
+  const onPaper = (exam as unknown as { theoryMode?: string }).theoryMode === "on_paper";
 
-  if (exam.shuffleQuestions) pool = shuffle(pool);
-  if (exam.questionCount > 0 && exam.questionCount < pool.length) {
-    pool = pool.slice(0, exam.questionCount);
+  let objPool = [...questions];
+  let theoryPool: typeof questions = [];
+
+  if (onPaper) {
+    theoryPool = objPool.filter((q) => (q.type || "").toUpperCase() === "THEORY");
+    objPool = objPool.filter((q) => (q.type || "").toUpperCase() !== "THEORY");
   }
+
+  if (exam.shuffleQuestions) objPool = shuffle(objPool);
+  if (exam.questionCount > 0 && exam.questionCount < objPool.length) {
+    objPool = objPool.slice(0, exam.questionCount);
+  }
+
+  // Fixed order: Section A (objectives) -> Section B (theory). In "typed" mode
+  // theoryPool stays empty, so the pool behaves exactly like the legacy mixer.
+  const pool = [...objPool, ...theoryPool];
 
   const paper: PaperItem[] = [];
   const answerKey: AnswerKey = {};
@@ -111,7 +130,7 @@ export interface GradedQuestion {
   isCorrect: boolean;
   marksAwarded: number;
   marksAvailable: number;
-  theory: boolean; // A28 — theory questions are graded manually by the teacher
+  theory: boolean; // A28 - theory questions are graded manually by the teacher
 }
 
 export interface GradeResult {
@@ -125,7 +144,7 @@ export interface GradeResult {
 
 /**
  * Grade saved answers against the server-only answer key.
- * A28 — THEORY questions are NEVER auto-graded: they are flagged for the
+ * A28 - THEORY questions are NEVER auto-graded: they are flagged for the
  * teacher's manual grading step. `score` therefore contains objectives marks only.
  */
 export function gradeAnswers(paper: PaperItem[], answerKey: AnswerKey, answers: CbtAnswer[]): GradeResult {
@@ -144,7 +163,7 @@ export function gradeAnswers(paper: PaperItem[], answerKey: AnswerKey, answers: 
     const selectedIndex = saved ? saved.selectedIndex : -1;
 
     if (isTheory) {
-      // Manual grading — awarded marks stay untouched here (teacher sets them later)
+      // Manual grading - awarded marks stay untouched here (teacher sets them later)
       return {
         questionId: p.id,
         selectedIndex,
@@ -195,10 +214,10 @@ export function parseAnswerKey(raw: Prisma.JsonValue): AnswerKey {
 /**
  * Grade an attempt and mark it SUBMITTED (idempotent).
  * Used by the submit endpoint and by auto-close when the pausable clock runs out.
- * NOTE: scores are NOT auto-pushed into the results sheet here — teachers transfer
+ * NOTE: scores are NOT auto-pushed into the results sheet here - teachers transfer
  * them manually via the "Push scores to Results" button (Submissions tab).
  *
- * A28 — papers with THEORY questions stay "awaiting theory grading":
+ * A28 - papers with THEORY questions stay "awaiting theory grading":
  * score/totalMarks hold the OBJECTIVES part only until a teacher grades the
  * theory (theoryAwarded = null until then). The push-to-results gate blocks
  * pending attempts, so results only ever contain fully graded papers.
@@ -220,7 +239,7 @@ export async function finalizeAttempt(
 
   const grade = gradeAnswers(parsePaper(attempt.paper), parseAnswerKey(attempt.answerKey), attempt.answers);
 
-  // A28 — while theory is ungraded, score/totalMarks describe the objectives
+  // A28 - while theory is ungraded, score/totalMarks describe the objectives
   // portion only, so every percentage shown is correct for what is graded.
   const hasTheory = grade.theoryTotal > 0;
   const storedScore = grade.score;
@@ -293,7 +312,7 @@ export interface FinalizeResult {
 // confirmed ping (answer save / heartbeat / resume) subtracts
 // the time elapsed since the previous confirmed ping. Logout,
 // tab close or a dropped network therefore pauses the countdown
-// automatically — on re-login the student continues exactly
+// automatically - on re-login the student continues exactly
 // where they stopped. The exam window (exam.endsAt) remains the
 // hard cap: once it passes, any in-progress attempt is closed.
 // ============================================================
@@ -305,8 +324,8 @@ export interface TickResult {
   score?: number;
   totalMarks?: number;
   percentage?: number;
-  theoryTotal?: number; // A28 — theory marks in the paper (0 = none)
-  theoryPending?: boolean; // A28 — true when theory still needs teacher grading
+  theoryTotal?: number; // A28 - theory marks in the paper (0 = none)
+  theoryPending?: boolean; // A28 - true when theory still needs teacher grading
 }
 
 /**
@@ -345,7 +364,7 @@ export async function tickAttempt(
   let lastActive = attempt.lastActiveAt ?? attempt.startedAt;
 
   if (remaining <= 0 && attempt.deadlineAt) {
-    // Legacy attempt from before the pausable clock — adopt what was left of the absolute deadline
+    // Legacy attempt from before the pausable clock - adopt what was left of the absolute deadline
     remaining = Math.floor((attempt.deadlineAt.getTime() - now.getTime()) / 1000);
   }
 
@@ -356,7 +375,7 @@ export async function tickAttempt(
   if (remaining <= 0 || windowClosed) {
     const result = await finalizeAttempt(attempt.id, attempt.tenantId, true);
     if (!result.ok) {
-      // Grading hiccup — leave the attempt open and report the current clock
+      // Grading hiccup - leave the attempt open and report the current clock
       return { expired: false, remainingSeconds: Math.max(0, remaining), status: "IN_PROGRESS" };
     }
     return {
@@ -414,7 +433,7 @@ export function resolveAssessmentTarget(
   }
 }
 
-/** Load the tenant's CA Assessment settings (creates nothing — falls back to defaults) */
+/** Load the tenant's CA Assessment settings (creates nothing - falls back to defaults) */
 export async function loadAssessmentSettings(tenantId: string) {
   try {
     const settings = await db.schoolSettings.findFirst({ where: { tenantId } });
@@ -424,7 +443,7 @@ export async function loadAssessmentSettings(tenantId: string) {
   }
 }
 
-/** Rescale a raw CBT score (score/totalMarks) into the configured assessment max — 1 decimal place */
+/** Rescale a raw CBT score (score/totalMarks) into the configured assessment max - 1 decimal place */
 export function scaleScore(score: number, totalMarks: number, max: number): number {
   if (totalMarks <= 0 || max <= 0) return 0;
   return Math.round((score / totalMarks) * max * 10) / 10;
@@ -439,7 +458,7 @@ async function upsertExamScore(
 ): Promise<{ synced: boolean; scaled: number }> {
   const scaled = scaleScore(score, totalMarks, target.max);
 
-  // Case-insensitive match on fullname — mirrors how the results engine
+  // Case-insensitive match on fullname - mirrors how the results engine
   // normalizes student names when grouping.
   const existing = await db.examScore.findFirst({
     where: {
@@ -486,7 +505,7 @@ async function upsertExamScore(
 
 /**
  * Push every submitted attempt's best score for an exam into ExamScore.
- * This is the ONLY path scores take into the results sheet — a deliberate
+ * This is the ONLY path scores take into the results sheet - a deliberate
  * manual trigger ("Push scores to Results" in the Submissions tab) so
  * teachers control exactly when grades land on the report card.
  */
@@ -500,7 +519,7 @@ export async function syncExamScoresToResults(
   });
   if (!exam) return { ok: false, message: "Exam not found" };
   if (!exam.assessmentType) {
-    return { ok: false, message: "This exam is not linked to an assessment type — edit the exam and pick one (1st CA, 2nd CA, Exam...) first" };
+    return { ok: false, message: "This exam is not linked to an assessment type - edit the exam and pick one (1st CA, 2nd CA, Exam...) first" };
   }
 
   const settings = await loadAssessmentSettings(tenantId);
@@ -517,7 +536,7 @@ export async function syncExamScoresToResults(
     return { ok: false, message: "No submitted attempts to push yet" };
   }
 
-  // A28 — attempts whose theory part is still ungraded can NEVER be pushed:
+  // A28 - attempts whose theory part is still ungraded can NEVER be pushed:
   // the results sheet only ever receives fully graded papers.
   const graded = attempts.filter(
     (a) => !(theoryTotalOf(parsePaper(a.paper)) > 0 && a.theoryAwarded === null)
@@ -532,7 +551,7 @@ export async function syncExamScoresToResults(
   if (graded.length === 0) {
     return {
       ok: false,
-      message: `No pushable attempts yet — ${pendingStudents.size} student(s) are still waiting for their theory part to be graded first.`,
+      message: `No pushable attempts yet - ${pendingStudents.size} student(s) are still waiting for their theory part to be graded first.`,
     };
   }
 
@@ -554,12 +573,12 @@ export async function syncExamScoresToResults(
   }
 
   const pendingNote = pendingStudents.size > 0
-    ? ` — ${pendingStudents.size} student(s) skipped until you grade their theory: ${Array.from(pendingStudents).slice(0, 6).join(", ")}${pendingStudents.size > 6 ? "…" : ""}`
+    ? ` - ${pendingStudents.size} student(s) skipped until you grade their theory: ${Array.from(pendingStudents).slice(0, 6).join(", ")}${pendingStudents.size > 6 ? "..." : ""}`
     : "";
 
   return {
     ok: true,
-    message: `Scores pushed to results — ${syncedCount} updated, ${best.size - syncedCount} already up to date (${target.label}, out of ${target.max})${pendingNote}`,
+    message: `Scores pushed to results - ${syncedCount} updated, ${best.size - syncedCount} already up to date (${target.label}, out of ${target.max})${pendingNote}`,
     syncedCount,
     scaledByStudent,
   };
@@ -591,7 +610,7 @@ export async function requireStudent(
   const student = await findStudent(tenantId, user.studentId);
   if (!student) return { ok: false, status: 404, message: "Student record not found" };
 
-  // A30-B2 — Portal Access gate: a student switched off by the admin is
+  // A30-B2 - Portal Access gate: a student switched off by the admin is
   // locked out of every student-portal API immediately (even mid-session).
   if ((student as { portalAccess?: string }).portalAccess === "blocked") {
     return {
@@ -608,10 +627,10 @@ async function findStudent(tenantId: string, studentId: string) {
   return db.student.findFirst({ where: { id: studentId, tenantId } });
 }
 
-// ─── A27 — department → subject scoping (students) ─────────────────────────
+// --- A27 - department -> subject scoping (students) -------------------------
 // Students carry a Department (Student.department: "Science" | "Art" |
 // "Commerce" | "" = None / junior students). Subjects carry the same tag
-// (Subject.department, "" = offered to EVERY department — English, Maths...).
+// (Subject.department, "" = offered to EVERY department - English, Maths...).
 // A senior student should only sit exams for subjects in their department,
 // plus general subjects. Subjects that are not registered in the Subject
 // table at all stay visible to everyone, so nothing silently disappears
@@ -622,7 +641,7 @@ export function normSubjectKey(s: string): string {
 }
 
 export interface DepartmentScope {
-  /** true when the student has a department set — scoping applies */
+  /** true when the student has a department set - scoping applies */
   scoped: boolean;
   /** normalized subject names the student MAY see (tagged with their department + general) */
   allowed: Set<string>;
@@ -656,7 +675,7 @@ export async function loadDepartmentScope(tenantId: string, department: string):
 export function subjectInScope(scope: DepartmentScope, examSubject: string): boolean {
   if (!scope.scoped) return true;
   const key = normSubjectKey(examSubject);
-  if (!scope.registered.has(key)) return true; // not in the Subject table → visible to everyone
+  if (!scope.registered.has(key)) return true; // not in the Subject table -> visible to everyone
   return scope.allowed.has(key);
 }
 

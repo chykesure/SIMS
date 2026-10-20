@@ -1,15 +1,23 @@
 ﻿// src/app/api/cbt/exams/[id]/route.ts
 // CBT Exam - detail, update (incl. publish/unpublish), delete
-// A17: context-proof ID resolution + version tracing.
+//
+// A17: context-proof ID resolution + version tracing. If the framework ever
+// fails to pass the { params } route context, the exam ID is read straight
+// from the request URL instead. EVERY response from this file now carries an
+// "x-cbt-drop" header - if your error toast/refresh does not come with
+// that header, the server you are talking to is NOT running this file.
+// A27: detail GET also returns the school name (tenant.name) and question
+// explanations - the printable review paper needs both.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getTenantId, getUserId, isStaffRole, jsonError, resolveAssessmentTarget, loadAssessmentSettings } from "@/lib/cbt";
 
-console.log(">>> [CBT-PROOF] exams/[id]/route.ts - A17 loaded <<<");
+console.log(">>> [CBT-PROOF] exams/[id]/route.ts - A31 loaded <<<");
 
-const DROP = "A17";
+const DROP = "A31";
 
+/** Stamp every response with the drop version so stale builds are visible */
 function tag(res: Response): Response {
   try {
     res.headers.set("x-cbt-drop", DROP);
@@ -22,6 +30,7 @@ function tag(res: Response): Response {
 
 type ExamRouteContext = { params: Promise<{ id: string }> };
 
+/** Fallback: extract the exam ID directly from the URL path (/api/cbt/exams/<id>) */
 function examIdFromUrl(request: Request): string {
   try {
     const parts = new URL(request.url).pathname.split("/").filter(Boolean);
@@ -33,6 +42,7 @@ function examIdFromUrl(request: Request): string {
   }
 }
 
+/** Defensive ID read - route context first, URL fallback second, never crashes */
 async function readExamId(request: Request, context: ExamRouteContext | undefined): Promise<{ id: string } | { error: Response }> {
   const params = context?.params;
   if (params) {
@@ -48,23 +58,25 @@ async function readExamId(request: Request, context: ExamRouteContext | undefine
   return { error: jsonError("Exam ID missing - fully restart the dev server (Ctrl+C, start again) and retry", 400) };
 }
 
+/** Figures out WHY (id, tenantId) matched nothing, so the 404 actually helps */
 async function diagnoseMissingExam(id: string, tenantId: string): Promise<string> {
   const anyById = await db.cbtExam.findUnique({ where: { id } });
   if (!anyById) {
     return (
-      "Exam " + id + " does not exist in the connected database. It was either deleted, " +
-      "the database was reset (prisma db push / migrate reset with data loss), or the app is " +
-      "now connected to a different DATABASE_URL than when the exam was created."
+      `Exam ${id} does not exist in the connected database. It was either deleted, ` +
+      `the database was reset (prisma db push / migrate reset with data loss), or the app is ` +
+      `now connected to a different DATABASE_URL than when the exam was created.`
     );
   }
   return (
-    "Exam \"" + anyById.title + "\" (" + anyById.createdAt.toISOString() + ") exists but belongs to a " +
-    "DIFFERENT school workspace - exam tenantId: " + anyById.tenantId + "; your session sends " +
-    "tenantId: " + (tenantId || "(empty)") + ". Log in with the account that created the exam, or " +
-    "refresh the page / re-login to reload your session."
+    `Exam "${anyById.title}" (${anyById.createdAt.toISOString()}) exists but belongs to a ` +
+    `DIFFERENT school workspace - exam tenantId: ${anyById.tenantId}; your session sends ` +
+    `tenantId: ${tenantId || "(empty)"}. Log in with the account that created the exam, or ` +
+    `refresh the page / re-login to reload your session.`
   );
 }
 
+/** Exact-tenant lookup with a diagnostic reason on miss */
 async function findOwnedExam(id: string, tenantId: string) {
   const exam = await db.cbtExam.findFirst({
     where: { id, tenantId },
@@ -75,7 +87,7 @@ async function findOwnedExam(id: string, tenantId: string) {
 }
 
 function notFoundResponse(why: string) {
-  console.warn("[CBT] Exam 404 -> " + why);
+  console.warn(`[CBT] Exam 404 -> ${why}`);
   return NextResponse.json(
     {
       success: false,
@@ -117,7 +129,7 @@ export async function GET(
     return tag(NextResponse.json({ success: true, data: exam }));
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Unknown error occurred";
-    return tag(NextResponse.json({ success: false, message: "Failed to fetch exam: " + message }, { status: 500 }));
+    return tag(NextResponse.json({ success: false, message: `Failed to fetch exam: ${message}` }, { status: 500 }));
   }
 }
 
@@ -140,10 +152,11 @@ export async function PUT(
     if (!exam) return tag(notFoundResponse(why));
 
     const body = await request.json();
-    const { title, description, subject, class: klass, session, term, durationMinutes, questionCount, shuffleQuestions, shuffleOptions, attemptsAllowed, startsAt, endsAt, questionIds, status, assessmentType, showResultToStudent } = body;
+    const { title, description, subject, class: klass, session, term, durationMinutes, questionCount, shuffleQuestions, shuffleOptions, attemptsAllowed, startsAt, endsAt, questionIds, status, assessmentType, showResultToStudent, theoryMode } = body;
 
     const data: Record<string, unknown> = {};
 
+    // --- Status-only toggle (publish / unpublish / close) ---
     if (status !== undefined && (status === "DRAFT" || status === "PUBLISHED" || status === "CLOSED")) {
       if (status === "PUBLISHED" && exam.status === "DRAFT") {
         const count = await db.cbtExamQuestion.count({ where: { examId: id } });
@@ -152,6 +165,9 @@ export async function PUT(
       data.status = status;
     }
 
+    // --- Settings-only edit - ALWAYS allowed, even after submissions ---
+    // Admins can retune the attempts limit or flip result visibility at any
+    // point (e.g. give a student a second chance mid-exam window).
     if (title === undefined && (attemptsAllowed !== undefined || showResultToStudent !== undefined)) {
       if (attemptsAllowed !== undefined) {
         const n = Number(attemptsAllowed);
@@ -165,6 +181,7 @@ export async function PUT(
       }
     }
 
+    // --- Full field edit ---
     if (title !== undefined) {
       if (exam._count.attempts > 0) {
         return jsonError("This exam already has submissions - only status can be changed", 409);
@@ -190,7 +207,7 @@ export async function PUT(
 
       const qCount = Math.max(0, Number(questionCount) || 0);
       if (qCount > 0 && qCount > questions.length) {
-        return jsonError("Questions per student (" + qCount + ") cannot exceed the selected question pool (" + questions.length + ")");
+        return jsonError(`Questions per student (${qCount}) cannot exceed the selected question pool (${questions.length})`);
       }
 
       const start = startsAt ? new Date(startsAt) : null;
@@ -216,6 +233,13 @@ export async function PUT(
         endsAt: end,
       });
 
+      // A31 - Theory Paper Mode (full edit only - locked once submissions exist,
+      // same as every other exam field, so saved papers keep their meaning)
+      if (theoryMode !== undefined) {
+        data.theoryMode = theoryMode === "on_paper" ? "on_paper" : "typed";
+      }
+
+      // Assessment type (score destination in results)
       if (assessmentType !== undefined) {
         const raw = String(assessmentType || "").toUpperCase();
         if (raw === "") {
@@ -230,6 +254,7 @@ export async function PUT(
         }
       }
 
+      // Replace question links
       await db.$transaction([
         db.cbtExamQuestion.deleteMany({ where: { examId: id } }),
         ...questions.map((q, i) =>
@@ -247,7 +272,7 @@ export async function PUT(
     return tag(NextResponse.json({ success: true, data: updated, message: "Exam updated" }));
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Unknown error occurred";
-    return tag(NextResponse.json({ success: false, message: "Failed to update exam: " + message }, { status: 500 }));
+    return tag(NextResponse.json({ success: false, message: `Failed to update exam: ${message}` }, { status: 500 }));
   }
 }
 
@@ -269,6 +294,7 @@ export async function DELETE(
     const { exam, why } = await findOwnedExam(id, tenantId);
     if (!exam) return tag(notFoundResponse(why));
 
+    // Cascade: answers -> attempts -> examQuestions -> exam
     await db.$transaction([
       db.cbtAnswer.deleteMany({ where: { attempt: { examId: id } } }),
       db.cbtAttempt.deleteMany({ where: { examId: id } }),
@@ -279,6 +305,6 @@ export async function DELETE(
     return tag(NextResponse.json({ success: true, message: "Exam and all its submissions deleted" }));
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Unknown error occurred";
-    return tag(NextResponse.json({ success: false, message: "Failed to delete exam: " + message }, { status: 500 }));
+    return tag(NextResponse.json({ success: false, message: `Failed to delete exam: ${message}` }, { status: 500 }));
   }
 }
