@@ -1,5 +1,7 @@
 // src/app/api/cbt/questions/route.ts
-// CBT Question Bank — list & create (teacher/admin)
+// CBT Question Bank - list & create (teacher/admin)
+// A28 - THEORY (essay) questions: no options, marks + modelAnswer marking guide;
+// graded manually by the teacher after submission.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -15,10 +17,15 @@ export async function GET(request: Request) {
     const klass = searchParams.get("class") || "";
     const type = searchParams.get("type") || "";
     const search = (searchParams.get("search") || "").trim();
+    // A35 - exam picker sends classIncludeAny=1: a class filter then also
+    // returns questions tagged "any class" (empty class), because those are
+    // safe to use in any class's exam. The Question Bank list does not send
+    // it and keeps the exact-match behaviour.
+    const classIncludeAny = searchParams.get("classIncludeAny") === "1";
 
     const where: Record<string, unknown> = { tenantId };
     if (subject) where.subject = subject;
-    if (klass) where.class = klass;
+    if (klass) where.class = classIncludeAny ? { in: [klass, ""] } : klass;
     if (type === "MCQ" || type === "TRUE_FALSE" || type === "THEORY") where.type = type;
     if (search) where.text = { contains: search };
 
@@ -60,8 +67,10 @@ export async function POST(request: Request) {
     if (!subject?.trim()) return jsonError("Subject is required");
     if (!text?.trim()) return jsonError("Question text is required");
 
-    // A28 — THEORY questions: typed answer, graded manually by the teacher
-    if (type === "THEORY") {
+    const isTheory = type === "THEORY";
+
+    if (isTheory) {
+      // A28 - theory: typed answer, graded manually by the teacher
       const question = await db.cbtQuestion.create({
         data: {
           tenantId,
@@ -104,6 +113,7 @@ export async function POST(request: Request) {
         options: cleanedOptions,
         correctIndex: idx,
         marks: Math.max(1, Math.min(100, Number(marks) || 1)),
+        modelAnswer: "",
         explanation: (explanation || "").trim(),
         image: typeof image === "string" ? image.trim() : "",
         createdBy: userId,

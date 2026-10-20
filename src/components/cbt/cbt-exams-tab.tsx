@@ -3,13 +3,15 @@
 // A31 - Theory Paper Mode: the create/edit form picks how THEORY questions are answered
 //   (typed on the system vs read-only on-screen paper + physical answer sheets), and the
 //   exam list flags on-paper exams so invigilators know to hand out answer sheets.
+// A35 - question picker: Subject AND Class filters (class filter also shows
+//   questions tagged "any class") + a "Check all" button for the listed questions.
 
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
-  Plus, Pencil, Trash2, Rocket, Ban, Loader2, FileText, BarChart3, Eye, EyeOff, ChevronLeft, ChevronRight, Check, Info, Printer, Keyboard, PenLine,
+  Plus, Pencil, Trash2, Rocket, Ban, Loader2, FileText, BarChart3, Eye, EyeOff, ChevronLeft, ChevronRight, Check, Info, Printer, Keyboard, PenLine, ListChecks,
 } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
@@ -156,6 +158,7 @@ export function ExamsTab({
   const [bankQuestions, setBankQuestions] = useState<CbtQuestionRow[]>([]);
   const [bankLoading, setBankLoading] = useState(false);
   const [bankSubject, setBankSubject] = useState("all");
+  const [bankClass, setBankClass] = useState("all"); // A35 - class filter in the picker
   const [bankSearch, setBankSearch] = useState("");
 
   const [deleteTarget, setDeleteTarget] = useState<CbtExamRow | null>(null);
@@ -253,11 +256,16 @@ export function ExamsTab({
     }
   };
 
-  const loadBank = useCallback(async (subject: string) => {
+  const loadBank = useCallback(async (subject: string, klass: string = "all") => {
     setBankLoading(true);
     try {
       const params = new URLSearchParams();
       if (subject !== "all") params.set("subject", subject);
+      if (klass !== "all") {
+        // A35 - class filter also includes questions tagged "any class" (empty class)
+        params.set("class", klass);
+        params.set("classIncludeAny", "1");
+      }
       const res = await fetch(`/api/cbt/questions?${params.toString()}`);
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.message || "Failed to load question bank");
@@ -276,6 +284,7 @@ export function ExamsTab({
     if (!form.session) { toast.error("Select the session"); return; }
     setStep(2);
     setBankSubject(form.subject); // keep the filter label in sync with the list we load
+    setBankClass("all"); // A35 - reset the class filter each time the picker opens
     setBankSearch("");
     await loadBank(form.subject);
   };
@@ -317,6 +326,15 @@ export function ExamsTab({
     if (!q) return bankQuestions;
     return bankQuestions.filter((x) => x.text.toLowerCase().includes(q));
   }, [bankQuestions, bankSearch]);
+
+  // A35 - tick every question currently listed (respects subject/class/search
+  // filters); questions already selected are kept.
+  const checkAllVisible = () => {
+    setForm((f) => ({
+      ...f,
+      questionIds: Array.from(new Set([...f.questionIds, ...visibleBank.map((q) => q.id)])),
+    }));
+  };
 
   const handleSubmit = async (publish: boolean) => {
     if (selectedPool < 1) { toast.error("Select at least one question"); return; }
@@ -823,11 +841,18 @@ export function ExamsTab({
               </DialogHeader>
 
               <div className="flex flex-wrap items-center gap-2">
-                <Select value={bankSubject} onValueChange={(v) => { setBankSubject(v); loadBank(v); }}>
-                  <SelectTrigger className="w-48"><SelectValue placeholder="Filter bank" /></SelectTrigger>
+                <Select value={bankSubject} onValueChange={(v) => { setBankSubject(v); loadBank(v, bankClass); }}>
+                  <SelectTrigger className="w-44"><SelectValue placeholder="Subject" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All subjects</SelectItem>
                     {subjects.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                <Select value={bankClass} onValueChange={(v) => { setBankClass(v); loadBank(bankSubject, v); }}>
+                  <SelectTrigger className="w-40"><SelectValue placeholder="Class" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All classes</SelectItem>
+                    {classes.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
                   </SelectContent>
                 </Select>
                 <div className="relative">
@@ -841,9 +866,14 @@ export function ExamsTab({
                 <span className="text-xs text-muted-foreground">
                   {bankLoading ? "Loading..." : `${visibleBank.length} question${visibleBank.length === 1 ? "" : "s"} listed`}
                 </span>
-                {selectedPool > 0 && (
-                  <Button variant="ghost" size="sm" onClick={() => setForm((f) => ({ ...f, questionIds: [] }))}>Clear selection</Button>
-                )}
+                <div className="ml-auto flex gap-2">
+                  <Button variant="outline" size="sm" onClick={checkAllVisible} disabled={bankLoading || visibleBank.length === 0}>
+                    <ListChecks className="size-4" /> Check all ({visibleBank.length})
+                  </Button>
+                  {selectedPool > 0 && (
+                    <Button variant="ghost" size="sm" onClick={() => setForm((f) => ({ ...f, questionIds: [] }))}>Clear selection</Button>
+                  )}
+                </div>
               </div>
 
               {form.theoryMode === "on_paper" && (
@@ -864,11 +894,11 @@ export function ExamsTab({
                   <div className="flex flex-col items-center gap-2 py-12 text-center">
                     <FileText className="size-8 text-muted-foreground/40" />
                     <p className="text-sm font-medium">
-                      {bankSearch ? "No questions match your search" : "No questions in the bank for this filter"}
+                      {bankSearch || bankClass !== "all" ? "No questions match your filters" : "No questions in the bank for this subject"}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      {bankSearch
-                        ? "Try a different word or clear the search."
+                      {bankSearch || bankClass !== "all"
+                        ? "Try a different word, or set Class back to All classes (questions tagged 'any class' always stay listed)."
                         : `The bank has no ${form.subject} questions yet - add or generate them in the Question Bank tab (make sure the subject matches).`}
                     </p>
                   </div>

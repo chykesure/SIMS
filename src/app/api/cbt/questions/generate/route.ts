@@ -1,11 +1,18 @@
 // src/app/api/cbt/questions/generate/route.ts
-// CBT Question Bank — AI-generated ORIGINAL practice questions (JAMB/WAEC style)
-// A26: batch sizes up to 70 (auto-chunked into ≤10-question AI calls, run 3 at a
+// CBT Question Bank - AI-generated ORIGINAL practice questions (JAMB/WAEC style)
+// A26: batch sizes up to 70 (auto-chunked into <=10-question AI calls, run 3 at a
 // time), multi-topic lists (one per line / comma separated, spread across chunks),
-// and anti-repeat memory — every call receives the stems already in the bank
+// and anti-repeat memory - every call receives the stems already in the bank
 // (+ everything generated earlier in the same request) with strict instructions
 // not to repeat or paraphrase them. Results are deduped against the bank again
 // before returning, so batch 2 on the same topic list produces NEW questions.
+// A34: qType="theory" generates WAEC/NECO Paper 2 style THEORY questions, each
+// with a marking guide (modelAnswer) and realistic marks. Theory chunks are 5
+// questions per AI call (marking guides are long).
+// A35: qType="both" (new default) generates OBJECTIVE + THEORY together in one
+// request - 60% objective (Section A) + 40% theory (Section B), min 1 theory -
+// so one click builds a complete paper and the teacher cannot forget the
+// theory half. "objective" / "theory" still work exactly as before.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -25,7 +32,7 @@ const STEM_CLIP = 120;      // max chars of each stem shown to the model
 const SYSTEM_PROMPT =
   "You are an expert Nigerian exam question writer for JAMB and WAEC style tests. " +
   "You write ORIGINAL questions aligned with the NERDC curriculum. " +
-  "Always respond with pure valid JSON only — no markdown fences, no commentary.";
+  "Always respond with pure valid JSON only - no markdown fences, no commentary.";
 
 function resolveProvider(): { name: string; key: string }[] {
   const providers: { name: string; key: string }[] = [];
@@ -59,7 +66,7 @@ async function callGroq(prompt: string, apiKey: string): Promise<string> {
       if (!res.ok) {
         const text = await res.text().catch(() => "");
         const err = new Error(`Groq ${res.status} (${model}): ${text.slice(0, 200)}`);
-        // Dead/retired model → try the next candidate; anything else → give up here.
+        // Dead/retired model -> try the next candidate; anything else -> give up here.
         if (res.status === 404 || /model_not_found|does not exist/i.test(text)) {
           lastError = err;
           continue;
@@ -193,13 +200,13 @@ function parseTopics(raw: string): string[] {
   return topics;
 }
 
-/** Split n into chunks of ≤ CHUNK_SIZE, e.g. 65 → [10,10,10,10,10,10,5] */
-function chunkSizes(n: number): number[] {
+/** Split n into chunks of <= size, e.g. 65 with size 10 -> [10,10,10,10,10,10,5] */
+function chunkSizes(n: number, size: number = CHUNK_SIZE): number[] {
   const sizes: number[] = [];
   let left = n;
   while (left > 0) {
-    sizes.push(Math.min(CHUNK_SIZE, left));
-    left -= CHUNK_SIZE;
+    sizes.push(Math.min(size, left));
+    left -= size;
   }
   return sizes;
 }
@@ -228,8 +235,8 @@ function buildChunkPrompt(opts: {
   batchNo: number;
   totalBatches: number;
   avoidStems: string[];
-  schemeContext: string; // A30-B2 — AUTHORITATIVE school scheme of work ("" when none)
-  calibration: string;   // A30-B2 — age/difficulty calibration block
+  schemeContext: string; // A30-B2 - AUTHORITATIVE school scheme of work ("" when none)
+  calibration: string;   // A30-B2 - age/difficulty calibration block
 }): string {
   const { subject, classLevel, topics, difficulty, count, batchNo, totalBatches, avoidStems, schemeContext, calibration } = opts;
 
@@ -247,12 +254,12 @@ function buildChunkPrompt(opts: {
 
   const batchBlock =
     totalBatches > 1
-      ? `\nBATCH ${batchNo} OF ${totalBatches} — other batches cover the same subject; explore fresh angles, examples and sub-skills so the batches never overlap.`
+      ? `\nBATCH ${batchNo} OF ${totalBatches} - other batches cover the same subject; explore fresh angles, examples and sub-skills so the batches never overlap.`
       : "";
 
   const avoidBlock =
     avoidStems.length > 0
-      ? `\nEXISTING QUESTIONS ALREADY IN THE SCHOOL'S QUESTION BANK — do NOT repeat any of these, and do NOT write a reworded copy, the same calculation with different numbers, or a trivially similar variant of any of them:
+      ? `\nEXISTING QUESTIONS ALREADY IN THE SCHOOL'S QUESTION BANK - do NOT repeat any of these, and do NOT write a reworded copy, the same calculation with different numbers, or a trivially similar variant of any of them:
  ${avoidStems.map((s, i) => `${i + 1}. ${s}`).join("\n")}`
       : "";
 
@@ -261,22 +268,22 @@ function buildChunkPrompt(opts: {
 SUBJECT: ${subject}
 CLASS LEVEL: ${classLevel || "Senior Secondary"}
  ${topicBlock}${schemeContext ? `\n\n${schemeContext}` : ""}
-DIFFICULTY: ${difficulty} — ${difficultyGuide}
+DIFFICULTY: ${difficulty} - ${difficultyGuide}
  ${calibration}${batchBlock}${avoidBlock}
 
 STRICT RULES:
-1. Questions must be ORIGINAL — never reproduce real JAMB/WAEC/NECO past questions.
-2. Align content with the NERDC Nigerian curriculum for this subject and class level.${schemeContext ? "\n   Where the OFFICIAL SCHEME OF WORK above is present, it is AUTHORITATIVE — every question must come from its topics, and it overrides general curriculum assumptions." : ""}
+1. Questions must be ORIGINAL - never reproduce real JAMB/WAEC/NECO past questions.
+2. Align content with the NERDC Nigerian curriculum for this subject and class level.${schemeContext ? "\n   Where the OFFICIAL SCHEME OF WORK above is present, it is AUTHORITATIVE - every question must come from its topics, and it overrides general curriculum assumptions." : ""}
 3. Each question has exactly 4 options and exactly ONE correct answer.
 4. Distractors must be plausible and based on common student mistakes.
 5. Never use "All of the above" or "None of the above" as an option.
 6. Vary the position of the correct answer across A, B, C, D.
 7. Keep mathematical expressions plain-text friendly (e.g. x^2, 3/4, sqrt(2)).
 8. Add a short explanation (1-2 sentences) for each question.
-9. Cover different aspects of the topic(s) — definitions, calculations, application, interpretation, comparison.
+9. Cover different aspects of the topic(s) - definitions, calculations, application, interpretation, comparison.
 10. None of your questions may duplicate or closely paraphrase any question in the EXISTING list above.
 
-OUTPUT FORMAT — respond with ONLY a valid JSON array, no markdown fences, no commentary:
+OUTPUT FORMAT - respond with ONLY a valid JSON array, no markdown fences, no commentary:
 [
   {"text": "question stem", "options": ["option A", "option B", "option C", "option D"], "correctAnswer": "A", "explanation": "why this is correct"}
 ]`;
@@ -284,11 +291,12 @@ OUTPUT FORMAT — respond with ONLY a valid JSON array, no markdown fences, no c
 
 interface GenQuestion {
   text: string;
-  type: "MCQ";
+  type: "MCQ" | "THEORY";
   options: string[];
   correctIndex: number;
   marks: number;
   explanation: string;
+  modelAnswer?: string; // A34 - THEORY marking guide (teacher only)
 }
 
 // Extract a JSON array from an AI reply. Tolerates markdown fences and prose,
@@ -309,7 +317,7 @@ function extractJsonArray(text: string): unknown[] {
     // fall through to salvage
   }
 
-  // Salvage complete top-level objects from the FULL text — a truncated array
+  // Salvage complete top-level objects from the FULL text - a truncated array
   // often loses its closing "]" mid-object, so the bracket slice is not enough.
   const objects: unknown[] = [];
   let depth = 0;
@@ -387,13 +395,114 @@ function normalizeQuestions(items: unknown[]): { questions: GenQuestion[]; skipp
   return { questions, skipped };
 }
 
-// GET — self-check (A26). Open /api/cbt/questions/generate in a browser:
+// A34 - THEORY (Paper 2 style) prompt: WAEC/NECO essay questions, each with a
+// marking guide and realistic marks. Shares the same context blocks
+// (topics / scheme of work / calibration / anti-repeat) as the objective prompt.
+function buildTheoryChunkPrompt(opts: {
+  subject: string;
+  classLevel: string;
+  topics: string[];
+  difficulty: string;
+  count: number;
+  batchNo: number;
+  totalBatches: number;
+  avoidStems: string[];
+  schemeContext: string;
+  calibration: string;
+}): string {
+  const { subject, classLevel, topics, difficulty, count, batchNo, totalBatches, avoidStems, schemeContext, calibration } = opts;
+
+  const difficultyGuide =
+    difficulty === "Easy"
+      ? "Easy = direct recall - define, state or list style questions."
+      : difficulty === "Hard"
+        ? "Hard = multi-part analysis, evaluation and extended calculation."
+        : "Medium = the typical WAEC/NECO Paper 2 standard.";
+
+  const topicBlock =
+    topics.length === 1
+      ? `TOPIC: ${topics[0]}`
+      : `TOPICS (spread the ${count} questions across ALL of these as evenly as possible):\n${topics.map((t, i) => `${i + 1}. ${t}`).join("\n")}`;
+
+  const batchBlock =
+    totalBatches > 1
+      ? `\nBATCH ${batchNo} OF ${totalBatches} - other batches cover the same subject; explore fresh angles, examples and sub-skills so the batches never overlap.`
+      : "";
+
+  const avoidBlock =
+    avoidStems.length > 0
+      ? `\nEXISTING QUESTIONS ALREADY IN THE SCHOOL'S QUESTION BANK - do NOT repeat any of these, and do NOT write a reworded copy, the same calculation with different numbers, or a trivially similar variant of any of them:\n${avoidStems.map((s, i) => `${i + 1}. ${s}`).join("\n")}`
+      : "";
+
+  return `Write ${count} ORIGINAL theory questions (exam Paper 2 / essay style).
+
+SUBJECT: ${subject}
+CLASS LEVEL: ${classLevel || "Senior Secondary"}
+ ${topicBlock}${schemeContext ? `\n\n${schemeContext}` : ""}
+DIFFICULTY: ${difficulty} - ${difficultyGuide}
+ ${calibration}${batchBlock}${avoidBlock}
+
+STRICT RULES:
+1. Questions must be ORIGINAL - never reproduce real JAMB/WAEC/NECO past questions.
+2. Align content with the NERDC Nigerian curriculum for this subject and class level.${schemeContext ? "\n   Where the OFFICIAL SCHEME OF WORK above is present, it is AUTHORITATIVE - every question must come from its topics, and it overrides general curriculum assumptions." : ""}
+3. Each question may use short sub-parts written as (a), (b), (c) where that is natural for the subject.
+4. Every question MUST include a MARKING GUIDE: the key points a complete correct answer must contain, written as short points separated by semicolons (2-8 points).
+5. Assign realistic marks to each question (2 to 15 total; when a question has sub-parts the marks cover all the parts together). Nigerian school standards: short answer 2-5 marks, structured/essay 6-15 marks.
+6. Keep mathematical expressions plain-text friendly (e.g. x^2, 3/4, sqrt(2)).
+7. None of your questions may duplicate or closely paraphrase any question in the EXISTING list above.
+
+OUTPUT FORMAT - respond with ONLY a valid JSON array, no markdown fences, no commentary:
+[
+  {"text": "full question stem including any (a), (b) sub-parts", "modelAnswer": "marking guide point 1; point 2; point 3", "marks": 10}
+]`;
+}
+
+// A34 - validate theory questions from the AI: text + marking guide required,
+// marks clamped to 1..60 (default 5 when missing or silly).
+function normalizeTheoryQuestions(items: unknown[]): { questions: GenQuestion[]; skipped: number } {
+  const questions: GenQuestion[] = [];
+  let skipped = 0;
+  for (const item of items) {
+    const q = item as {
+      text?: unknown;
+      modelAnswer?: unknown;
+      answer?: unknown;
+      marks?: unknown;
+    };
+    const text = String(q?.text ?? "").trim();
+    const modelAnswer = String(q?.modelAnswer ?? q?.answer ?? "").trim();
+    const marksRaw = Number(q?.marks);
+    const marks = Number.isFinite(marksRaw) && marksRaw >= 1
+      ? Math.min(60, Math.round(marksRaw))
+      : 5;
+
+    if (!text || !modelAnswer) {
+      skipped++;
+      continue;
+    }
+
+    questions.push({
+      text,
+      type: "THEORY",
+      options: [],
+      correctIndex: -1,
+      marks,
+      explanation: "",
+      modelAnswer,
+    });
+  }
+  return { questions, skipped };
+}
+
+// GET - self-check (A26). Open /api/cbt/questions/generate in a browser:
 // shows the live version AND which AI providers are configured (no keys leaked).
 export async function GET() {
   return NextResponse.json(
     {
       ok: true,
-      version: "QGEN-A30-B2",
+      version: "QGEN-A35",
+      qTypes: ["both", "objective", "theory"],
+      bothSplit: "60% objective + 40% theory (min 1 theory)",
       message: "CBT AI question generation endpoint live. Client must POST a JSON body.",
       providers: resolveProvider().map((p) => p.name),
       dailyLimit: DAILY_LIMIT,
@@ -424,9 +533,14 @@ export async function POST(request: Request) {
     const difficulty = ["Easy", "Medium", "Hard"].includes(difficultyRaw) ? difficultyRaw : "Medium";
     const count = Math.max(1, Math.min(MAX_PER_BATCH, parseInt(String(body?.count ?? "10"), 10) || 10));
 
+    // A35 - question type to generate: "both" (default: objective + theory in
+    // one batch), "objective" (MCQs only) or "theory" (Paper 2 style only)
+    const qTypeRaw = String(body?.qType ?? "both").trim().toLowerCase();
+    const qType = ["objective", "theory", "both"].includes(qTypeRaw) ? qTypeRaw : "both";
+
     if (!subject) return jsonError("Subject is required");
 
-    // ── A30-B2 — Scheme of Work (AUTHORITATIVE syllabus) ────────────────────
+    // -- A30-B2 - Scheme of Work (AUTHORITATIVE syllabus) --------------------
     // Loaded for the subject + class. Used two ways:
     //   1. when the teacher left the topic box empty, the scheme's topics
     //      become the topic list;
@@ -454,7 +568,7 @@ export async function POST(request: Request) {
               schemeRows
                 .map((r) => (r.topic || "").trim())
                 .filter(Boolean)
-                .map((t) => (t.length > 120 ? `${t.slice(0, 120)}…` : t))
+                .map((t) => (t.length > 120 ? `${t.slice(0, 120)}...` : t))
             )
           ).slice(0, MAX_TOPICS);
         }
@@ -464,7 +578,7 @@ export async function POST(request: Request) {
     if (topics.length === 0) {
       return jsonError(
         classLevel
-          ? "Enter at least one topic (one per line, or comma-separated) — or add a Scheme of Work for this subject & class first (AI Assistant → Scheme of Work)"
+          ? "Enter at least one topic (one per line, or comma-separated) - or add a Scheme of Work for this subject & class first (AI Assistant -> Scheme of Work)"
           : "Enter at least one topic (one per line, or comma-separated)"
       );
     }
@@ -488,7 +602,7 @@ export async function POST(request: Request) {
       return jsonError(`Daily limit of ${DAILY_LIMIT} AI question batches reached. Try again tomorrow.`, 429);
     }
 
-    // ── Anti-repeat memory: recent stems already in the bank for this subject ──
+    // -- Anti-repeat memory: recent stems already in the bank for this subject --
     const bankRows = await db.cbtQuestion.findMany({
       where: { tenantId, subject, ...(classLevel ? { class: classLevel } : {}) },
       select: { text: true },
@@ -498,13 +612,36 @@ export async function POST(request: Request) {
     const bankSet = new Set<string>(bankRows.map((r) => normStem(r.text)));
     const promptStems = bankRows
       .slice(0, BANK_STEMS_PROMPT)
-      .map((r) => (r.text.length > STEM_CLIP ? `${r.text.slice(0, STEM_CLIP)}…` : r.text));
+      .map((r) => (r.text.length > STEM_CLIP ? `${r.text.slice(0, STEM_CLIP)}...` : r.text));
 
-    // ── Chunked generation ──
-    const sizes = chunkSizes(count);
+    // A35 - build the type plan: "both" splits the count 60% objective / 40%
+    // theory (min 1 theory when count allows) so one click covers Section A + B.
+    const plans: { qType: "objective" | "theory"; count: number }[] =
+      qType === "objective"
+        ? [{ qType: "objective", count }]
+        : qType === "theory"
+          ? [{ qType: "theory", count }]
+          : (() => {
+              const objCount = Math.max(1, Math.round(count * 0.6));
+              const theoryCount = Math.max(count - objCount, count >= 2 ? 1 : 0);
+              return [
+                { qType: "objective" as const, count: objCount },
+                { qType: "theory" as const, count: theoryCount },
+              ];
+            })();
+
+    // Chunked generation (A34: theory chunks are 5 - marking guides are long)
+    const sizes: number[] = [];
+    const chunkTypes: ("objective" | "theory")[] = [];
+    for (const plan of plans) {
+      for (const s of chunkSizes(plan.count, plan.qType === "theory" ? 5 : CHUNK_SIZE)) {
+        sizes.push(s);
+        chunkTypes.push(plan.qType);
+      }
+    }
     const totalBatches = sizes.length;
 
-    // A30-B2 — age & difficulty calibration attached to EVERY AI call
+    // A30-B2 - age & difficulty calibration attached to EVERY AI call
     const calibration = difficultyCalibration(classLevel, difficulty);
 
     // Topic assignment: with at least as many topics as batches, each batch
@@ -522,7 +659,7 @@ export async function POST(request: Request) {
     const failures: string[] = [];
 
     const jobs = sizes.map((chunkCount, i) => async (): Promise<void> => {
-      const prompt = buildChunkPrompt({
+      const promptOpts = {
         subject,
         classLevel,
         topics: perBatchTopics[i],
@@ -533,7 +670,10 @@ export async function POST(request: Request) {
         avoidStems: promptStems,
         schemeContext,
         calibration,
-      });
+      };
+      // A34/A35 - theory chunks use the Paper 2 style prompt
+      const chunkQType = chunkTypes[i];
+      const prompt = chunkQType === "theory" ? buildTheoryChunkPrompt(promptOpts) : buildChunkPrompt(promptOpts);
 
       let rawText = "";
       const attempts: string[] = [];
@@ -548,13 +688,13 @@ export async function POST(request: Request) {
         }
       }
       if (!rawText) {
-        failures.push(`batch ${i + 1} — ${attempts.slice(0, 2).join(" | ")}`);
+        failures.push(`batch ${i + 1} - ${attempts.slice(0, 2).join(" | ")}`);
         return;
       }
 
       try {
         const items = extractJsonArray(rawText);
-        const norm = normalizeQuestions(items);
+        const norm = chunkQType === "theory" ? normalizeTheoryQuestions(items) : normalizeQuestions(items);
         skipped += norm.skipped;
         for (const q of norm.questions) {
           const key = normStem(q.text);
@@ -563,7 +703,7 @@ export async function POST(request: Request) {
           questions.push(q);
         }
       } catch (err: unknown) {
-        failures.push(`batch ${i + 1} — ${err instanceof Error ? err.message : "parse failed"}`);
+        failures.push(`batch ${i + 1} - ${err instanceof Error ? err.message : "parse failed"}`);
       }
     });
 
@@ -577,10 +717,17 @@ export async function POST(request: Request) {
         );
       }
       return jsonError(
-        `Generation failed. ${failures.slice(0, 3).join(" | ") || "The AI response did not contain usable questions — try again."}`,
+        `Generation failed. ${failures.slice(0, 3).join(" | ") || "The AI response did not contain usable questions - try again."}`,
         502
       );
     }
+
+    // A35 - tidy review order: objective questions first (Section A), theory
+    // after (Section B)
+    const ordered = [
+      ...questions.filter((q) => q.type === "MCQ"),
+      ...questions.filter((q) => q.type === "THEORY"),
+    ];
 
     const remaining = Math.max(0, DAILY_LIMIT - used - 1);
 
@@ -592,21 +739,21 @@ export async function POST(request: Request) {
           teacherId: bucketId,
           action: "generate_questions",
           points: 1,
-          details: `AI generated ${questions.length} ${difficulty} ${subject} questions in ${totalBatches} batch(es) on ${topics.length} topic(s): ${topics.slice(0, 3).join(", ")}${topics.length > 3 ? "…" : ""}`,
+          details: `AI generated ${questions.length} ${difficulty} ${qType === "both" ? "mixed (objective + theory)" : qType} ${subject} questions in ${totalBatches} batch(es) on ${topics.length} topic(s): ${topics.slice(0, 3).join(", ")}${topics.length > 3 ? "..." : ""}`,
         },
       });
     } catch {
       // tracking failure is non-critical
     }
 
-    const partialNote = failures.length > 0 ? ` — ${failures.length} of ${totalBatches} AI batch(es) failed, results may be fewer than requested` : "";
-    const dupNote = duplicates > 0 ? ` — ${duplicates} duplicate(s) dropped` : "";
+    const partialNote = failures.length > 0 ? ` - ${failures.length} of ${totalBatches} AI batch(es) failed, results may be fewer than requested` : "";
+    const dupNote = duplicates > 0 ? ` - ${duplicates} duplicate(s) dropped` : "";
 
     return NextResponse.json(
       {
         success: true,
         data: {
-          questions,
+          questions: ordered,
           provider: providers[0]?.name || "",
           skipped,
           duplicates,

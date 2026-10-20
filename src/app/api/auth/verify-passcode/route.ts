@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-// Developer access code — configurable via environment variable
+// Developer access code - configurable via environment variable
 const DEV_ACCESS_CODE = process.env.DEV_ACCESS_CODE || "SD2024Q";
 
 export async function POST(request: Request) {

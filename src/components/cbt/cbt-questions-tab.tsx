@@ -64,10 +64,11 @@ const TRUE_FALSE_OPTIONS = ["True", "False"];
 
 interface ParsedQuestion {
   text: string;
-  type: "MCQ" | "TRUE_FALSE";
+  type: "MCQ" | "TRUE_FALSE" | "THEORY";
   options: string[];
   correctIndex: number;
   marks: number;
+  modelAnswer?: string; // A34 - THEORY marking guide (AI generation)
   explanation: string;
 }
 // Minimal CSV parser - supports quoted fields and escaped quotes ("")
@@ -245,6 +246,8 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
 
   // AI generate dialog
   const [genOpen, setGenOpen] = useState(false);
+  const [genQType, setGenQType] = useState("both"); // A35 - both | objective | theory
+  const [genEditIdx, setGenEditIdx] = useState<number | null>(null); // A34 - inline edit row
   const [genSubject, setGenSubject] = useState("");
   const [genClass, setGenClass] = useState("all");
   const [genTopic, setGenTopic] = useState("");
@@ -604,17 +607,45 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
           topic: genTopic,
           difficulty: genDifficulty,
           count: parseInt(genCount, 10) || 10,
+          qType: genQType, // A34 - "objective" | "theory"
         }),
       });
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.message || "Generation failed");
       const questions = (json.data?.questions || []) as {
         text: string;
-        options: string[];
-        correctIndex: number;
-        explanation: string;
+        type?: string;
+        options?: string[];
+        correctIndex?: number;
+        marks?: number;
+        modelAnswer?: string;
+        explanation?: string;
       }[];
-      setGenResults(questions.map((q) => ({ ...q, type: "MCQ" as const, marks: 1, selected: true })));
+      // A34 - map both shapes: MCQ (options + correctIndex) and THEORY (modelAnswer + marks)
+      setGenResults(questions.map((q) => (
+        q.type === "THEORY"
+          ? {
+            text: q.text,
+            type: "THEORY" as const,
+            options: [],
+            correctIndex: -1,
+            marks: Math.max(1, Math.min(100, Number(q.marks) || 5)),
+            modelAnswer: q.modelAnswer || "",
+            explanation: "",
+            selected: true,
+          }
+          : {
+            text: q.text,
+            type: "MCQ" as const,
+            options: q.options || [],
+            correctIndex: Number.isInteger(q.correctIndex) ? Number(q.correctIndex) : 0,
+            marks: 1,
+            modelAnswer: "",
+            explanation: q.explanation || "",
+            selected: true,
+          }
+      )));
+      setGenEditIdx(null);
       setGenRemaining(typeof json.data?.remaining === "number" ? json.data.remaining : null);
       toast.success(json.message || `Generated ${questions.length} question(s) - review below`);
     } catch (error) {
@@ -627,6 +658,22 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
 
   const toggleGenQuestion = (i: number) => {
     setGenResults((rs) => rs.map((q, qi) => (qi === i ? { ...q, selected: !q.selected } : q)));
+  };
+
+  // A34 - inline editing of generated questions before they are saved
+  const updateGenQuestion = (i: number, patchQ: Partial<ParsedQuestion>) => {
+    setGenResults((rs) => rs.map((q, qi) => (qi === i ? { ...q, ...patchQ } : q)));
+  };
+
+  const updateGenOption = (i: number, oi: number, value: string) => {
+    setGenResults((rs) =>
+      rs.map((q, qi) => {
+        if (qi !== i) return q;
+        const options = [...q.options];
+        options[oi] = value;
+        return { ...q, options };
+      })
+    );
   };
 
   const handleSaveGenerated = async () => {
@@ -646,6 +693,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
             options: q.options,
             correctIndex: q.correctIndex,
             marks: q.marks,
+            modelAnswer: q.modelAnswer || "",
             explanation: q.explanation,
           })),
         }),
@@ -672,7 +720,6 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       return { ...f, options };
     });
   };
-
   const activeFilterCount = [fSubject, fClass, fType].filter((v) => v !== "all").length;
 
   return (
@@ -1010,11 +1057,41 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
           <DialogHeader>
             <DialogTitle>Generate Practice Questions (AI)</DialogTitle>
             <DialogDescription>
-              AI writes original JAMB/WAEC-style MCQs - nothing is copied from real past papers. It sees the questions already in your bank and skips repeats, so you can run batch after batch on the same topic list. Review before saving: you tick exactly what gets imported.
+              AI writes original JAMB/WAEC-style questions - Objective (auto-graded MCQs), Theory (Paper 2 style with marking guides) or both together in one batch. Nothing is copied from real past papers, and it skips what is already in your bank. Review before saving: edit any wording, answer or marks, then tick exactly what gets imported.
             </DialogDescription>
           </DialogHeader>
 
           <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>Question type to generate</Label>
+              <Select
+                value={genQType}
+                onValueChange={(v) => { setGenQType(v); setGenResults([]); setGenEditIdx(null); }}
+              >
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="both">Objective + Theory together (one complete paper)</SelectItem>
+                  <SelectItem value="objective">Objective only (MCQ) - answered by picking options</SelectItem>
+                  <SelectItem value="theory">Theory only - WAEC Paper 2 style with marking guides</SelectItem>
+                </SelectContent>
+              </Select>
+              {genQType === "both" && (
+                <p className="text-xs text-muted-foreground">
+                  One click builds a full paper: about 60% objective (Section A) + 40% theory (Section B). Edit any question below before saving.
+                </p>
+              )}
+              <Select
+                value={genQType}
+                onValueChange={(v) => { setGenQType(v); setGenResults([]); setGenEditIdx(null); }}
+              >
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="objective">Objective (MCQ) - answered by picking options</SelectItem>
+                  <SelectItem value="theory">Theory - WAEC Paper 2 style with marking guides</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Subject *</Label>
@@ -1097,23 +1174,85 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <p className="text-sm font-medium">Review {genResults.length} generated question(s)</p>
-                  <p className="text-xs text-muted-foreground">Untick any you don&apos;t want</p>
+                  <p className="text-xs text-muted-foreground">Untick any you don&apos;t want - Edit fixes wording, answers or marks</p>
                 </div>
-                <div className="max-h-72 space-y-2 overflow-y-auto rounded-lg border p-2">
+                <div className="max-h-80 space-y-2 overflow-y-auto rounded-lg border p-2">
                   {genResults.map((q, i) => (
                     <div key={i} className={`rounded-md border p-2.5 text-sm ${q.selected ? "" : "opacity-50"}`}>
-                      <div className="flex items-start gap-2">
-                        <Checkbox checked={q.selected} onCheckedChange={() => toggleGenQuestion(i)} className="mt-0.5" />
-                        <p className="font-medium leading-snug">{i + 1}. {q.text}</p>
-                      </div>
-                      <div className="mt-1.5 grid gap-0.5 pl-6 text-xs text-muted-foreground">
-                        {q.options.map((o, oi) => (
-                          <span key={oi} className={oi === q.correctIndex ? "font-semibold text-emerald-600" : ""}>
-                            {String.fromCharCode(65 + oi)}. {o}{oi === q.correctIndex ? "  [ok]" : ""}
-                          </span>
-                        ))}
-                      </div>
-                      {q.explanation && <p className="mt-1 pl-6 text-xs italic text-muted-foreground">{q.explanation}</p>}
+                      {genEditIdx === i ? (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between">
+                            <Badge variant="outline" className={q.type === "THEORY" ? "bg-amber-50 text-amber-700" : "bg-sky-50 text-sky-700"}>
+                              {q.type === "THEORY" ? "Theory" : "MCQ"} - editing
+                            </Badge>
+                            <Button type="button" variant="outline" size="sm" className="h-7 px-2 text-xs" onClick={() => setGenEditIdx(null)}>Done</Button>
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs">Question text</Label>
+                            <Textarea rows={3} value={q.text} onChange={(e) => updateGenQuestion(i, { text: e.target.value })} />
+                          </div>
+                          {q.type === "THEORY" ? (
+                            <>
+                              <div className="space-y-1">
+                                <Label className="text-xs">Marking guide / expected answer</Label>
+                                <Textarea rows={3} value={q.modelAnswer || ""} onChange={(e) => updateGenQuestion(i, { modelAnswer: e.target.value })} />
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <Label className="text-xs">Marks</Label>
+                                <Input type="number" min={1} max={100} className="h-8 w-24" value={q.marks} onChange={(e) => updateGenQuestion(i, { marks: Math.max(1, Math.min(100, parseInt(e.target.value, 10) || 1)) })} />
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="space-y-1.5">
+                                <Label className="text-xs">Options - tick the correct one</Label>
+                                {q.options.map((o, oi) => (
+                                  <div key={oi} className="flex items-center gap-2">
+                                    <Checkbox checked={q.correctIndex === oi} onCheckedChange={() => updateGenQuestion(i, { correctIndex: oi })} />
+                                    <Input className="h-8" value={o} onChange={(e) => updateGenOption(i, oi, e.target.value)} placeholder={`Option ${String.fromCharCode(65 + oi)}`} />
+                                  </div>
+                                ))}
+                              </div>
+                              <div className="space-y-1">
+                                <Label className="text-xs">Explanation (optional)</Label>
+                                <Input value={q.explanation} onChange={(e) => updateGenQuestion(i, { explanation: e.target.value })} />
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex items-start gap-2">
+                            <Checkbox checked={q.selected} onCheckedChange={() => toggleGenQuestion(i)} className="mt-0.5" />
+                            <p className="font-medium leading-snug">{i + 1}. {q.text}</p>
+                          </div>
+                          {q.type === "THEORY" ? (
+                            <div className="mt-1.5 space-y-1 pl-6">
+                              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                                <Badge variant="outline" className="bg-amber-50 text-amber-700">Theory</Badge>
+                                {q.marks} mark(s)
+                              </span>
+                              {q.modelAnswer ? <p className="text-xs text-muted-foreground"><span className="font-semibold">Marking guide:</span> {q.modelAnswer}</p> : null}
+                            </div>
+                          ) : (
+                            <>
+                              <div className="mt-1.5 grid gap-0.5 pl-6 text-xs text-muted-foreground">
+                                {q.options.map((o, oi) => (
+                                  <span key={oi} className={oi === q.correctIndex ? "font-semibold text-emerald-600" : ""}>
+                                    {String.fromCharCode(65 + oi)}. {o}{oi === q.correctIndex ? "  [ok]" : ""}
+                                  </span>
+                                ))}
+                              </div>
+                              {q.explanation ? <p className="mt-1 pl-6 text-xs italic text-muted-foreground">{q.explanation}</p> : null}
+                            </>
+                          )}
+                          <div className="mt-1 pl-6">
+                            <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-2 text-xs" onClick={() => setGenEditIdx(genEditIdx === i ? null : i)}>
+                              <Pencil className="size-3" /> Edit
+                            </Button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1146,7 +1285,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
           <DialogHeader>
             <DialogTitle>Bulk Import Questions</DialogTitle>
             <DialogDescription>
-              Upload a CSV file (Excel - Save As - CSV) or paste rows. Every imported question gets the subject &amp; class chosen below.
+              Upload a CSV file (in Excel use File, Save As, CSV) or paste rows. Every imported question gets the subject &amp; class chosen below.
             </DialogDescription>
           </DialogHeader>
 

@@ -1,9 +1,19 @@
 // src/components/cbt/cbt-exam-print.tsx
-// A27 — printable question paper for teacher review (before publishing).
+// A27 - printable question paper for teacher review (before publishing).
 // Opens as a full-screen overlay over the Exams tab, renders the exam as a
-// clean A4 paper — school header, exam meta, instructions, numbered questions
+// clean A4 paper - school header, exam meta, instructions, numbered questions
 // with options, and (optionally) the answer key + explanations so the subject
 // teacher can vet every question, then hit Print.
+// A35 - the paper is laid out as a real exam paper: SECTION A - OBJECTIVE
+// QUESTIONS (MCQ / True-False, auto-scored) first, then SECTION B - THEORY
+// QUESTIONS with its own instruction line (typed in the portal or written on
+// answer sheets depending on the exam's theory mode). The answer key is split
+// per section too.
+//
+// Print mechanics: the paper lives in a React portal on <body> and uses the
+// classic visibility trick - on screen you see the overlay; when printing,
+// everything on the page is hidden EXCEPT #cbt-print-area, which is forced
+// back into normal document flow so it paginates across multiple A4 pages.
 
 "use client";
 
@@ -19,9 +29,10 @@ interface PrintQuestion {
   id: string;
   text: string;
   type: string;
-  options: unknown; // Prisma Json — string[] (TRUE_FALSE uses ["True", "False"])
+  options: unknown; // Prisma Json - string[] (TRUE_FALSE uses ["True", "False"]); THEORY -> []
   marks: number;
   correctIndex: number;
+  modelAnswer?: string; // A28 - THEORY marking guide (printed only on the review copy)
   explanation?: string;
   image?: string;
 }
@@ -39,6 +50,7 @@ interface PrintExamData {
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   attemptsAllowed: number;
+  theoryMode?: string; // A35 - "typed" | "on_paper" (drives the Section B wording)
   status: string;
   tenant?: { name?: string } | null;
   questions: { question: PrintQuestion }[];
@@ -56,7 +68,7 @@ function correctIndexOf(q: PrintQuestion, optCount: number): number {
 }
 
 function statusLabel(status: string): string {
-  if (status === "DRAFT") return "DRAFT — not yet visible to students";
+  if (status === "DRAFT") return "DRAFT - not yet visible to students";
   if (status === "PUBLISHED") return "PUBLISHED";
   return "CLOSED";
 }
@@ -100,6 +112,24 @@ export function CbtExamPrint({ examId, onClose }: { examId: string; onClose: () 
     [questions]
   );
 
+  // A35 - split the pool into the two exam sections (order preserved)
+  const objectiveQuestions = useMemo(
+    () => questions.filter((q) => (q.type || "").toUpperCase() !== "THEORY"),
+    [questions]
+  );
+  const theoryQuestions = useMemo(
+    () => questions.filter((q) => (q.type || "").toUpperCase() === "THEORY"),
+    [questions]
+  );
+  const objectiveMarks = useMemo(
+    () => objectiveQuestions.reduce((s, q) => s + (Number(q.marks) || 1), 0),
+    [objectiveQuestions]
+  );
+  const theoryMarks = useMemo(
+    () => theoryQuestions.reduce((s, q) => s + (Number(q.marks) || 1), 0),
+    [theoryQuestions]
+  );
+
   const perStudent =
     data && data.questionCount > 0
       ? `${data.questionCount} of ${questions.length}`
@@ -117,10 +147,10 @@ export function CbtExamPrint({ examId, onClose }: { examId: string; onClose: () 
           {data.tenant?.name || "School"}
         </p>
         <p className="mt-1 text-sm font-semibold uppercase">
-          {showKey ? "Question Paper & Answer Key — Teacher Review Copy" : "Question Paper"}
+          {showKey ? "Question Paper & Answer Key - Teacher Review Copy" : "Question Paper"}
         </p>
         <p className="mt-0.5 text-xs uppercase tracking-wide text-black/70">
-          Computer-Based Test · {statusLabel(data.status)}
+          Computer-Based Test - {statusLabel(data.status)}
         </p>
       </div>
 
@@ -135,6 +165,10 @@ export function CbtExamPrint({ examId, onClose }: { examId: string; onClose: () 
         <p><span className="font-bold">Questions per student:</span> {perStudent}</p>
         <p><span className="font-bold">Total questions in pool:</span> {questions.length}</p>
         <p><span className="font-bold">Total marks:</span> {totalMarks}</p>
+        <p><span className="font-bold">Section A (objective):</span> {objectiveQuestions.length} ({objectiveMarks} marks)</p>
+        {theoryQuestions.length > 0 && (
+          <p><span className="font-bold">Section B (theory):</span> {theoryQuestions.length} ({theoryMarks} marks)</p>
+        )}
         <p><span className="font-bold">Attempts allowed:</span> {data.attemptsAllowed}</p>
       </div>
 
@@ -143,83 +177,151 @@ export function CbtExamPrint({ examId, onClose }: { examId: string; onClose: () 
         <p className="font-bold uppercase tracking-wide">Instructions to students</p>
         {data.description && <p className="mt-1">{data.description}</p>}
         <ul className="mt-1 list-disc space-y-0.5 pl-4">
-          <li>Answer {data.questionCount > 0 ? `${data.questionCount} questions` : "all questions"} — every student receives a selection of {questions.length} pool question(s).</li>
+          <li>Answer {data.questionCount > 0 ? `${data.questionCount} questions` : "all questions"} - every student receives a selection of {questions.length} pool question(s).</li>
           <li>Total marks available: {totalMarks}.</li>
-          <li>The computer shuffles question order{data.shuffleOptions ? " and option order" : ""} for each student — this paper shows the unshuffled order.</li>
+          {theoryQuestions.length > 0 && (
+            <li>
+              Section A (objective) is auto-scored by the system; Section B (theory) is graded by your teacher
+              {data.theoryMode === "on_paper" ? " from your written answer sheet." : " from your typed answers."}
+            </li>
+          )}
+          <li>The computer shuffles question order{data.shuffleOptions ? " and option order" : ""} for each student - this paper shows the unshuffled order.</li>
           <li>Time allowed: {data.durationMinutes} minutes. The timer pauses if you log out, and resumes when you return.</li>
         </ul>
       </div>
 
-      {/* Questions */}
-      <ol className="mt-5 space-y-5">
-        {questions.map((q, i) => {
-          const opts = optionsOf(q);
-          const correct = correctIndexOf(q, opts.length);
-          const isTrueFalse = (q.type || "").toUpperCase() === "TRUE_FALSE";
-          return (
-            <li key={q.id} className="break-inside-avoid">
-              <p className="whitespace-pre-wrap text-sm font-medium leading-relaxed">
-                <span className="font-bold">{i + 1}. </span>
-                {q.text}
-                {(Number(q.marks) || 1) !== 1 && (
-                  <span className="ml-1 text-xs font-normal text-black/70">({q.marks} marks)</span>
-                )}
-                {isTrueFalse && <span className="ml-1 text-[10px] uppercase text-black/50">[True/False]</span>}
-              </p>
-              {q.image && (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={q.image} alt={`Question ${i + 1} illustration`} className="mt-2 max-h-48 max-w-full" />
-              )}
-              <div className="mt-1.5 grid gap-x-6 gap-y-1 pl-4 sm:grid-cols-2">
-                {opts.map((opt, oi) => {
-                  const isCorrect = showKey && oi === correct;
-                  return (
-                    <p key={oi} className={`text-sm leading-snug ${isCorrect ? "font-bold" : ""}`}>
-                      <span className="font-semibold">{LETTERS[oi] || String(oi + 1)}. </span>
-                      <span className="whitespace-pre-wrap">{opt}</span>
-                      {isCorrect && (
-                        <span className="ml-2 inline-block rounded bg-black px-1.5 py-px align-middle text-[9px] font-bold uppercase tracking-wider text-white print:font-bold">
-                          Correct
-                        </span>
-                      )}
+      {/* SECTION A - objective (auto-scored) */}
+      {objectiveQuestions.length > 0 && (
+        <div className="mt-5">
+          <div className="border-y-2 border-black py-1.5 text-center">
+            <p className="text-sm font-bold uppercase tracking-wide">Section A - Objective Questions</p>
+            <p className="text-[11px] text-black/70">
+              {objectiveQuestions.length} question(s) | {objectiveMarks} marks | Choose the correct option for each question.
+            </p>
+          </div>
+          <ol className="mt-4 space-y-5">
+            {objectiveQuestions.map((q, i) => {
+              const opts = optionsOf(q);
+              const correct = correctIndexOf(q, opts.length);
+              const isTrueFalse = (q.type || "").toUpperCase() === "TRUE_FALSE";
+              return (
+                <li key={q.id} className="break-inside-avoid">
+                  <p className="whitespace-pre-wrap text-sm font-medium leading-relaxed">
+                    <span className="font-bold">{i + 1}. </span>
+                    {q.text}
+                    {(Number(q.marks) || 1) !== 1 && (
+                      <span className="ml-1 text-xs font-normal text-black/70">({q.marks} marks)</span>
+                    )}
+                    {isTrueFalse && <span className="ml-1 text-[10px] uppercase text-black/50">[True/False]</span>}
+                  </p>
+                  {q.image && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={q.image} alt={`Question ${i + 1} illustration`} className="mt-2 max-h-48 max-w-full" />
+                  )}
+                  <div className="mt-1.5 grid gap-x-6 gap-y-1 pl-4 sm:grid-cols-2">
+                    {opts.map((opt, oi) => {
+                      const isCorrect = showKey && oi === correct;
+                      return (
+                        <p key={oi} className={`text-sm leading-snug ${isCorrect ? "font-bold" : ""}`}>
+                          <span className="font-semibold">{LETTERS[oi] || String(oi + 1)}. </span>
+                          <span className="whitespace-pre-wrap">{opt}</span>
+                          {isCorrect && (
+                            <span className="ml-2 inline-block rounded bg-black px-1.5 py-px align-middle text-[9px] font-bold uppercase tracking-wider text-white print:font-bold">
+                              Correct
+                            </span>
+                          )}
+                        </p>
+                      );
+                    })}
+                  </div>
+                  {showKey && q.explanation && (
+                    <p className="mt-1 pl-4 text-xs italic leading-snug text-black/75">
+                      <span className="font-semibold not-italic">Explanation: </span>
+                      {q.explanation}
                     </p>
-                  );
-                })}
-              </div>
-              {showKey && q.explanation && (
-                <p className="mt-1 pl-4 text-xs italic leading-snug text-black/75">
-                  <span className="font-semibold not-italic">Explanation: </span>
-                  {q.explanation}
-                </p>
-              )}
-            </li>
-          );
-        })}
-      </ol>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      )}
 
-      {/* Answer key grid */}
-      {showKey && questions.length > 0 && (
+      {/* SECTION B - theory (teacher-marked) */}
+      {theoryQuestions.length > 0 && (
+        <div className="mt-8">
+          <div className="border-y-2 border-black py-1.5 text-center">
+            <p className="text-sm font-bold uppercase tracking-wide">Section B - Theory Questions</p>
+            <p className="text-[11px] text-black/70">
+              {theoryQuestions.length} question(s) | {theoryMarks} marks |
+              {data.theoryMode === "on_paper"
+                ? " Write your answers on the answer sheet provided."
+                : " Type your answers in the test portal."}
+            </p>
+          </div>
+          <ol className="mt-4 space-y-5">
+            {theoryQuestions.map((q, i) => (
+              <li key={q.id} className="break-inside-avoid">
+                <p className="whitespace-pre-wrap text-sm font-medium leading-relaxed">
+                  <span className="font-bold">{i + 1}. </span>
+                  {q.text}
+                  <span className="ml-1 text-xs font-normal text-black/70">({q.marks} marks)</span>
+                </p>
+                {q.image && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={q.image} alt={`Question ${i + 1} illustration`} className="mt-2 max-h-48 max-w-full" />
+                )}
+                {showKey ? (
+                  <div className="mt-1.5 ml-4 rounded border border-black/50 p-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider">Marking guide / expected answer</p>
+                    <p className="mt-1 whitespace-pre-wrap text-xs leading-snug text-black/80">
+                      {q.modelAnswer || "(no marking guide set - grade on merit)"}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="mt-1.5 ml-4 text-xs italic text-black/50">
+                    (Answer {data.theoryMode === "on_paper" ? "on paper" : "in the portal"} - graded manually by the teacher.)
+                  </p>
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+
+      {/* Answer key - split by section */}
+      {showKey && objectiveQuestions.length > 0 && (
         <div className="mt-8 break-inside-avoid border-t-2 border-black pt-3">
-          <p className="text-sm font-bold uppercase tracking-wide">Answer key</p>
+          <p className="text-sm font-bold uppercase tracking-wide">Answer key - Section A (Objective)</p>
           <div className="mt-2 grid grid-cols-4 gap-1 text-xs sm:grid-cols-6 md:grid-cols-8">
-            {questions.map((q, i) => {
+            {objectiveQuestions.map((q, i) => {
               const opts = optionsOf(q);
               const correct = correctIndexOf(q, opts.length);
               return (
                 <p key={q.id} className="rounded border border-black/40 px-1 py-0.5 text-center">
-                  <span className="font-semibold">{i + 1}.</span> {LETTERS[correct] || "—"}
+                  <span className="font-semibold">{i + 1}.</span> {LETTERS[correct] || "-"}
                 </p>
               );
             })}
           </div>
-          <p className="mt-3 text-center text-[10px] uppercase tracking-wide text-black/60">
-            Review copy with answers — keep away from students
+        </div>
+      )}
+      {showKey && theoryQuestions.length > 0 && (
+        <div className="mt-4 break-inside-avoid border-t border-black/40 pt-3">
+          <p className="text-sm font-bold uppercase tracking-wide">Section B (Theory)</p>
+          <p className="mt-1 text-xs text-black/70">
+            {theoryQuestions.length} theory question(s) | {theoryMarks} marks in total - graded manually by the subject teacher using the marking guides printed with the questions.
           </p>
         </div>
       )}
+      {showKey && questions.length > 0 && (
+        <p className="mt-3 text-center text-[10px] uppercase tracking-wide text-black/60">
+          Review copy with answers - keep away from students
+        </p>
+      )}
 
       <p className="mt-6 border-t border-black/30 pt-2 text-center text-[10px] text-black/60">
-        {data.tenant?.name || "School"} · printed {new Date().toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" })} · SchoolDesk CBT
+        {data.tenant?.name || "School"} | printed {new Date().toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" })} | SchoolDesk CBT
       </p>
     </div>
   ) : null;
@@ -228,7 +330,7 @@ export function CbtExamPrint({ examId, onClose }: { examId: string; onClose: () 
 
   return createPortal(
     <>
-      {/* Print CSS — only the paper prints, and it flows across pages */}
+      {/* Print CSS - only the paper prints, and it flows across pages */}
       <style>{`
         @media print {
           body * { visibility: hidden !important; }
@@ -288,7 +390,7 @@ export function CbtExamPrint({ examId, onClose }: { examId: string; onClose: () 
 
         {loading ? (
           <div className="flex items-center justify-center gap-2 rounded-xl border bg-white py-24 text-sm text-muted-foreground shadow-sm">
-            <Loader2 className="size-4 animate-spin" /> Preparing the paper…
+            <Loader2 className="size-4 animate-spin" /> Preparing the paper...
           </div>
         ) : error ? (
           <div className="mx-auto flex max-w-md flex-col items-center gap-3 rounded-xl border bg-white py-16 text-center shadow-sm">

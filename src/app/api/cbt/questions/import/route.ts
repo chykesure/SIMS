@@ -1,5 +1,5 @@
 // src/app/api/cbt/questions/import/route.ts
-// CBT Question Bank — bulk import (CSV-style rows pasted or uploaded)
+// CBT Question Bank - bulk import (CSV-style rows pasted or uploaded)
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -24,6 +24,7 @@ export async function POST(request: Request) {
         options?: unknown;
         correctIndex?: unknown;
         marks?: unknown;
+        modelAnswer?: string;
         explanation?: string;
       }[];
     };
@@ -36,11 +37,12 @@ export async function POST(request: Request) {
       tenantId: string;
       subject: string;
       class: string;
-      type: "MCQ" | "TRUE_FALSE";
+      type: "MCQ" | "TRUE_FALSE" | "THEORY";
       text: string;
       options: string[];
       correctIndex: number;
       marks: number;
+      modelAnswer: string; // A34 - THEORY marking guide
       explanation: string;
       createdBy: string;
     }[] = [];
@@ -51,6 +53,29 @@ export async function POST(request: Request) {
       const text = String(q?.text ?? "").trim();
       if (!text) {
         errors.push(`Row ${row}: empty question text`);
+        return;
+      }
+
+      // A34 - THEORY rows carry a marking guide instead of options
+      if (q?.type === "THEORY") {
+        const modelAnswer = String(q?.modelAnswer ?? "").trim();
+        if (!modelAnswer) {
+          errors.push(`Row ${row}: theory question needs a marking guide`);
+          return;
+        }
+        rows.push({
+          tenantId,
+          subject: subject.trim(),
+          class: (klass || "").trim(),
+          type: "THEORY",
+          text,
+          options: [],
+          correctIndex: -1,
+          marks: Math.max(1, Math.min(100, Number(q?.marks) || 5)),
+          modelAnswer,
+          explanation: String(q?.explanation ?? "").trim(),
+          createdBy: userId,
+        });
         return;
       }
 
@@ -87,6 +112,7 @@ export async function POST(request: Request) {
         options,
         correctIndex: idx,
         marks: Math.max(1, Math.min(100, Number(q?.marks) || 1)),
+        modelAnswer: "",
         explanation: String(q?.explanation ?? "").trim(),
         createdBy: userId,
       });
@@ -102,7 +128,7 @@ export async function POST(request: Request) {
     const result = await db.cbtQuestion.createMany({ data: rows });
 
     const message = errors.length
-      ? `Imported ${result.count} question(s). ${errors.length} row(s) skipped: ${errors.slice(0, 5).join(" | ")}${errors.length > 5 ? "…" : ""}`
+      ? `Imported ${result.count} question(s). ${errors.length} row(s) skipped: ${errors.slice(0, 5).join(" | ")}${errors.length > 5 ? "..." : ""}`
       : `Imported ${result.count} question(s) into the bank`;
 
     return NextResponse.json({
@@ -116,14 +142,15 @@ export async function POST(request: Request) {
   }
 }
 
-// GET — self-check (A21). Open /api/cbt/questions/import in a browser:
+// GET - self-check (A21). Open /api/cbt/questions/import in a browser:
 // seeing this JSON proves the correct route file is live and POST is registered.
-// If you get 405 here instead, the local route file is stale — replace it and restart.
+// If you get 405 here instead, the local route file is stale - replace it and restart.
 export async function GET() {
   return NextResponse.json(
     {
       ok: true,
-      version: "IMPORT-A21",
+      version: "IMPORT-A34",
+      accepts: ["MCQ", "TRUE_FALSE", "THEORY (with modelAnswer)"],
       message: "CBT question import endpoint live. Client must POST a JSON body.",
       template: "question,type,A,B,C,D,correct,marks",
     },
