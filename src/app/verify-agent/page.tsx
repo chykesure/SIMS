@@ -88,8 +88,8 @@ export default function VerifyAgentPage() {
     <div className="min-h-screen bg-[#FDF6F0]">
       {/* Header */}
       <header className="sticky top-0 z-40 border-b border-slate-200/70 bg-white/90 backdrop-blur-md">
-        <nav className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
-          <a href="/" className="flex items-center gap-2">
+        <nav className="mx-auto flex flex-wrap items-center justify-between gap-y-2 px-4 py-3 sm:px-6">
+          <a href="/" className="flex shrink-0 items-center gap-2">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#C0522B]">
               <span className="font-[Georgia,serif] text-lg font-bold text-white">C</span>
             </div>
@@ -97,7 +97,7 @@ export default function VerifyAgentPage() {
               Chyksys
             </span>
           </a>
-          <div className="flex items-center gap-2 sm:gap-4">
+          <div className="ml-auto flex items-center gap-2 sm:gap-4">
             <a
               href="/agent-register"
               className="rounded-full px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:text-[#C0522B] sm:text-sm"
@@ -198,11 +198,10 @@ export default function VerifyAgentPage() {
               results.map((r, i) => (
                 <div
                   key={`${r.referralCode}-${i}`}
-                  className={`rounded-2xl border p-5 ${
-                    r.verified
-                      ? "border-emerald-200 bg-emerald-50/60"
-                      : "border-amber-200 bg-amber-50/60"
-                  }`}
+                  className={`rounded-2xl border p-5 ${r.verified
+                    ? "border-emerald-200 bg-emerald-50/60"
+                    : "border-amber-200 bg-amber-50/60"
+                    }`}
                 >
                   <div className="flex items-start gap-4">
                     {r.photoUrl ? (
@@ -213,9 +212,8 @@ export default function VerifyAgentPage() {
                       />
                     ) : (
                       <div
-                        className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-xl text-white ${
-                          r.verified ? "bg-emerald-500" : "bg-amber-500"
-                        }`}
+                        className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-xl text-white ${r.verified ? "bg-emerald-500" : "bg-amber-500"
+                          }`}
                       >
                         {r.verified ? (
                           <BadgeCheck className="h-7 w-7" />
@@ -252,9 +250,8 @@ export default function VerifyAgentPage() {
                         )}
                       </div>
                       <p
-                        className={`mt-2.5 text-xs leading-5 ${
-                          r.verified ? "text-emerald-700" : "text-amber-700"
-                        }`}
+                        className={`mt-2.5 text-xs leading-5 ${r.verified ? "text-emerald-700" : "text-amber-700"
+                          }`}
                       >
                         {r.verified
                           ? "This is a real, approved Chyksys agent. Safe to work with them - every school they register is recorded automatically."

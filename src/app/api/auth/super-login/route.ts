@@ -6,8 +6,8 @@ import {
 } from "@/lib/security";
 
 // Super Admin credentials — configurable via environment variables
-const SUPER_ADMIN_EMAIL = process.env.SUPER_ADMIN_EMAIL || "admin@schooldesk.com";
-const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD || "schooldesk2024";
+const SUPER_ADMIN_EMAIL = process.env.SUPER_ADMIN_EMAIL || "admin@chyksys.com";
+const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD || "chyksys2024";
 
 export async function POST(request: Request) {
   try {

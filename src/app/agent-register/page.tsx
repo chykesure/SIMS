@@ -634,8 +634,8 @@ export default function AgentRegisterPage() {
 function PageHeader() {
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200/70 bg-white/90 backdrop-blur-md">
-      <nav className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
-        <a href="/" className="flex items-center gap-2">
+      <nav className="mx-auto flex flex-wrap items-center justify-between gap-y-2 px-4 py-3 sm:px-6">
+        <a href="/" className="flex shrink-0 items-center gap-2">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#C0522B]">
             <span className="font-[Georgia,serif] text-lg font-bold text-white">C</span>
           </div>
@@ -643,7 +643,7 @@ function PageHeader() {
             Chyksys
           </span>
         </a>
-        <div className="flex items-center gap-2 sm:gap-4">
+        <div className="ml-auto flex items-center gap-2 sm:gap-4">
           <a
             href="/verify-agent"
             className="rounded-full px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:text-[#C0522B] sm:text-sm"
