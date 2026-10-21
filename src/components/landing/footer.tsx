@@ -55,7 +55,18 @@ const footerSections = [
       "Data Protection Policy",
     ],
   },
+  {
+    // A37 - Agent module public pages
+    title: "Partnership",
+    links: ["Become an Agent", "Verify an Agent"],
+  },
 ]
+
+// A37 - Real hrefs for footer links that navigate (everything else stays "#")
+const linkHrefs: Record<string, string> = {
+  "Become an Agent": "/agent-register",
+  "Verify an Agent": "/verify-agent",
+}
 
 const socialLinks = [
   { label: "Facebook", href: "#" },
@@ -97,7 +108,7 @@ export function Footer() {
         </div>
 
         {/* Link columns */}
-        <div className="grid gap-8 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
+        <div className="grid gap-8 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6">
           {footerSections.map((section) => (
             <div key={section.title}>
               <h4 className="mb-4 text-sm font-semibold text-white uppercase tracking-wider">
@@ -107,7 +118,7 @@ export function Footer() {
                 {section.links.map((link) => (
                   <li key={link}>
                     <a
-                      href="#"
+                      href={linkHrefs[link] || "#"}
                       className="text-sm text-white/50 transition-colors hover:text-white/90"
                     >
                       {link}

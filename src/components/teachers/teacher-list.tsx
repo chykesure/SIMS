@@ -113,7 +113,7 @@ function SubjectMultiSelect({
       <PopoverContent className="w-[320px] p-2" align="start">
         {list.length === 0 ? (
           <p className="px-2 py-3 text-sm text-muted-foreground">
-            No subjects found - add subjects first (Academics - Subjects).
+            No subjects found - add subjects first (Academics {'->'} Subjects).
           </p>
         ) : (
           <div className="max-h-56 space-y-0.5 overflow-y-auto">
@@ -187,7 +187,7 @@ function ClassesMultiSelect({
       <PopoverContent className="w-[320px] p-2" align="start">
         {list.length === 0 ? (
           <p className="px-2 py-3 text-sm text-muted-foreground">
-            No classes found - add classes first (Academics - Classes).
+            No classes found - add classes first (Academics {'->'} Classes).
           </p>
         ) : (
           <div className="max-h-56 space-y-0.5 overflow-y-auto">

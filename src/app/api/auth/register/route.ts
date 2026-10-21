@@ -119,7 +119,33 @@ export async function POST(request: Request) {
       }
     }
 
-    // ─── Determine plan tier from DB plans (not hardcoded) ─────────────
+    // --- A37 - Agent referral (optional, does NOT block registration) --
+    // The registration form sends referralCode when the school picks an
+    // agent in the "Referred by" dropdown (or arrives via ?ref=CODE link).
+    // Only APPROVED agents are accepted here - a wrong or revoked code is
+    // silently skipped so the school is never blocked from registering.
+    const referralCodeRaw = String(
+      body.referralCode || body.agentCode || body.referredByCode || ""
+    ).trim().toUpperCase();
+    let referredByAgentId: string | null = null;
+    let referredByCode = "";
+    if (referralCodeRaw) {
+      try {
+        const agent = await db.agent.findFirst({
+          where: { referralCode: referralCodeRaw, status: "approved" },
+          select: { id: true, referralCode: true },
+        });
+        if (agent) {
+          referredByAgentId = agent.id;
+          referredByCode = agent.referralCode;
+        }
+        console.log("[REGISTER] Agent referral:", { referralCodeRaw, accepted: !!agent });
+      } catch (e) {
+        console.error("[REGISTER] Agent referral lookup failed (continuing):", e);
+      }
+    }
+
+    // --- Determine plan tier from DB plans (not hardcoded) -------------
     const studentNum = Number(estimatedStudents) || 0;
     let plan = "basic";
     let maxStudents = 50;
@@ -142,7 +168,7 @@ export async function POST(request: Request) {
           maxStudents = fittingPlan.maxStudents;
           maxUsers = fittingPlan.maxUsers;
         } else {
-          // Student count exceeds all plans — pick the largest
+          // Student count exceeds all plans - pick the largest
           const largest = dbPlans[dbPlans.length - 1];
           plan = largest.planKey;
           maxStudents = largest.maxStudents;
@@ -165,7 +191,7 @@ export async function POST(request: Request) {
 
     console.log("[REGISTER] Determined plan:", { plan, maxStudents, maxUsers, studentNum });
 
-    // ─── Get the plan's NGN & USD price from DB (raw SQL for reliability) ──
+    // --- Get the plan's NGN & USD price from DB (raw SQL for reliability) --
     let planPriceNGN = 0;
     let planPriceUSD = 0;
     try {
@@ -182,7 +208,7 @@ export async function POST(request: Request) {
       console.error("[REGISTER] Failed to fetch plan price:", e);
     }
 
-    // Create tenant with status "pending" — requires cloud engineer approval
+    // Create tenant with status "pending" - requires cloud engineer approval
     const tenant = await db.tenant.create({
       data: {
         name: schoolName,
@@ -198,6 +224,8 @@ export async function POST(request: Request) {
         plan,
         maxStudents,
         maxUsers,
+        referredByAgentId,
+        referredByCode,
       },
     });
 
@@ -219,11 +247,11 @@ export async function POST(request: Request) {
       data: {
         tenantId: tenant.id,
         action: "school_registered",
-        details: `School "${schoolName}" registered by ${adminName} (${adminEmail}) — ${plan} plan, awaiting payment approval`,
+        details: `School "${schoolName}" registered by ${adminName} (${adminEmail}) - ${plan} plan, awaiting payment approval`,
       },
     });
 
-    // ─── Send registration email (fire-and-forget, don't block response) ─
+    // --- Send registration email (fire-and-forget, don't block response) -
     const emailHtml = buildRegistrationEmail({
       schoolName,
       adminName,
@@ -242,7 +270,7 @@ export async function POST(request: Request) {
       emailRecipients.map((recipient) =>
         sendEmail({
           to: recipient,
-          subject: `Welcome to SchoolDesk — ${schoolName} Registration Received`,
+          subject: `Welcome to SchoolDesk - ${schoolName} Registration Received`,
           html: emailHtml,
         })
       )
@@ -279,6 +307,7 @@ export async function POST(request: Request) {
           status: tenant.status,
           plan: tenant.plan,
         },
+        referralAccepted: !!referredByAgentId, // A37 - true when a valid approved agent code was applied
         planPriceNGN,
         planPriceUSD,
       },

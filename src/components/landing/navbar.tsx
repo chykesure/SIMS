@@ -7,6 +7,9 @@ import { Menu, X } from "lucide-react"
 const navLinks = [
   { label: "Home", href: "#" },
   { label: "Features", href: "#features" },
+  // A37 - Agent module public pages
+  { label: "Become an Agent", href: "/agent-register" },
+  { label: "Verify an Agent", href: "/verify-agent" },
   { label: "Resources", href: "#resources" },
   { label: "Blog", href: "#blog" },
   { label: "About", href: "#about" },

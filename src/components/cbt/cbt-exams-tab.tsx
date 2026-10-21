@@ -550,7 +550,7 @@ export function ExamsTab({
                         </TableCell>
                         <TableCell className="hidden text-xs md:table-cell">
                           <p>{formatDateTime(exam.startsAt)}</p>
-                          <p className="text-muted-foreground"> {formatDateTime(exam.endsAt)}</p>
+                          <p className="text-muted-foreground">{'->'} {formatDateTime(exam.endsAt)}</p>
                         </TableCell>
                         <TableCell className="text-center text-sm">
                           {exam._count?.attempts ?? 0}

@@ -159,6 +159,44 @@ model Tenant {
   attendanceSessions    AttendanceSession[]
   attendanceRecords     AttendanceRecord[]
   uploadedFiles         UploadedFile[]
+
+  // A37 - Agent referral (the agent who brought this school to the platform)
+  referredByAgentId     String?
+  referredByCode        String   @default("")
+  agent                 Agent?   @relation(fields: [referredByAgentId], references: [id], onDelete: SetNull)
+}
+
+// ==========================================
+// A37 - AGENTS (referral partners who bring schools to the platform)
+// ==========================================
+model Agent {
+  id                  String    @id @default(cuid())
+  fullName            String
+  email               String    @unique
+  phone               String
+  whatsapp            String    @default("")
+  gender              String    @default("")
+  state               String    @default("")
+  lga                 String    @default("")
+  address             String    @default("")
+  occupation          String    @default("")
+  bankName            String    @default("")
+  accountNumber       String    @default("")
+  accountName         String    @default("")
+  photoUrl            String    @default("")
+  idDocUrl            String    @default("")
+  referralCode        String    @unique
+  status              String    @default("pending") // pending | approved | declined | suspended
+  commissionPerSchool Float     @default(0) // flat NGN commission per approved referred school
+  declineReason       String    @default("")
+  adminNotes          String    @default("")
+  approvedAt          DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  schools             Tenant[]
+
+  @@index([status])
 }
 
 // ==========================================
@@ -750,6 +788,20 @@ model Announcement {
   tenant    Tenant    @relation(fields: [tenantId], references: [id])
   classroom Classroom @relation(fields: [classroomId], references: [id])
 }
+
+
+// A37 - Files uploaded by agent applicants (passport photo, valid ID).
+// Separate from UploadedFile because agent applications are PUBLIC and
+// have no tenant. Only the dev dashboard agents tab views these files.
+model AgentFile {
+  id        String   @id @default(cuid())
+  name      String
+  type      String   @default("")
+  size      Int      @default(0)
+  data      String
+  createdAt DateTime @default(now())
+}
+
 
 // ==========================================
 // FILE UPLOADS (assignment attachments, photos, logos)

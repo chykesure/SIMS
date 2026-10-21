@@ -25,6 +25,7 @@ import {
   Calendar,
   LogOut,
   Wallet,
+  Users,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -37,6 +38,7 @@ interface NavItem {
 const navItems: NavItem[] = [
   { label: 'Platform Overview', page: 'dev-dashboard', icon: LayoutDashboard },
   { label: 'Schools', page: 'dev-schools', icon: School },
+  { label: 'Agents', page: 'dev-agents', icon: Users },
   { label: 'Payment Verification', page: 'dev-payments', icon: Receipt },
   { label: 'Subscription Plans', page: 'dev-plans', icon: CreditCard },
   { label: 'Monthly Dues', page: 'dev-monthly-dues', icon: Wallet },

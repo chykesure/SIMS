@@ -126,6 +126,15 @@ function getRecommendedPlanFromDB(count: number, plans: DBPlan[]): RecommendedPl
   };
 }
 
+// A37 - Agent options for the "Referred by" dropdown (approved agents only,
+// loaded from the public /api/agents/directory endpoint)
+interface AgentOption {
+  id: string;
+  fullName: string;
+  referralCode: string;
+  state: string;
+}
+
 export default function RegisterPage() {
   const setPendingSchoolName = useAppStore((s) => s.setPendingSchoolName);
   const setRegistrationData = useAppStore((s) => s.setRegistrationData);
@@ -153,6 +162,10 @@ export default function RegisterPage() {
   const [studentCount, setStudentCount] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
+
+  // A37 - Referred by (Agent)
+  const [agentList, setAgentList] = useState<AgentOption[]>([]);
+  const [referredBy, setReferredBy] = useState("none"); // "none" or an agent referralCode
 
   // ─── Fetch plans from DB on mount ─────────────────────────────────
   const [dbPlans, setDbPlans] = useState<DBPlan[]>([]);
@@ -213,6 +226,31 @@ export default function RegisterPage() {
     }
   };
 
+  // A37 - Load approved agents for the "Referred by" dropdown + ?ref= preselect.
+  // If the page was opened with ?ref=SD-XXXXXX (an agent's share link), that
+  // agent is pre-selected automatically once the list arrives.
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/agents/directory")
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled || !data.success || !Array.isArray(data.data?.agents)) return;
+        const list: AgentOption[] = data.data.agents;
+        setAgentList(list);
+        const params = new URLSearchParams(window.location.search);
+        const ref = (params.get("ref") || "").trim().toUpperCase();
+        if (ref && list.some((a) => a.referralCode.toUpperCase() === ref)) {
+          setReferredBy(ref);
+        }
+      })
+      .catch(() => {
+        // The agents list is optional - registration must never depend on it
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const canGoNext = () => {
     if (step === 1) return schoolName.trim() !== "" && studentCount.trim() !== "";
     if (step === 2) return adminName.trim() !== "" && adminEmail.trim() !== "" && adminPassword.length >= 6 && adminPassword === confirmPassword;
@@ -257,6 +295,9 @@ export default function RegisterPage() {
           email: adminEmail,
           password: adminPassword,
         },
+        // A37 - credit the selected agent. The server re-checks that this
+        // agent is really approved before linking it to the school record.
+        ...(referredBy !== "none" ? { referralCode: referredBy } : {}),
       };
 
       const res = await fetch("/api/auth/register", {
@@ -267,7 +308,7 @@ export default function RegisterPage() {
 
       const data = await res.json();
 
-            if (!res.ok) {
+      if (!res.ok) {
         throw new Error(data.error || data.message || "Registration failed");
       }
 
@@ -581,6 +622,36 @@ export default function RegisterPage() {
                       required
                     />
                     <p className="text-xs text-slate-400">This helps us recommend the right plan for your school</p>
+                  </div>
+
+                  {/* A37 - Referred by (Agent) */}
+                  <div className="space-y-2">
+                    <Label className="text-sm font-medium text-slate-700">Referred by (Agent)</Label>
+                    <Select value={referredBy} onValueChange={setReferredBy}>
+                      <SelectTrigger className="w-full">
+                        <SelectValue placeholder="Select an agent (optional)" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">No agent - Direct registration</SelectItem>
+                        {agentList.map((a) => (
+                          <SelectItem key={a.id} value={a.referralCode}>
+                            {a.fullName}{a.state ? ` - ${a.state}` : ""} ({a.referralCode})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {referredBy !== "none" ? (
+                      <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
+                        <BadgeCheck className="h-4 w-4 shrink-0 text-emerald-600" />
+                        <p className="text-xs text-emerald-700">
+                          You are registering through {agentList.find((a) => a.referralCode === referredBy)?.fullName || "an approved agent"} - they will be credited with your school automatically.
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-400">
+                        Registering through an agent? Select their name so they get credited. Only approved agents appear here.
+                      </p>
+                    )}
                   </div>
 
                   {/* ─── Recommended Plan Card (now uses DB prices) ─── */}

@@ -36,6 +36,7 @@ export type PageView =
   | "school-profile"
   | "dev-dashboard"
   | "dev-schools"
+  | "dev-agents"
   | "dev-school-detail"
   | "dev-plans"
   | "dev-payments"

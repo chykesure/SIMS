@@ -40,6 +40,7 @@ import { DevSidebar } from "@/components/dev/dev-sidebar";
 import { DevHeader } from "@/components/dev/dev-header";
 import { DevDashboard } from "@/components/dev/dev-dashboard";
 import { DevSchools } from "@/components/dev/dev-schools";
+import { DevAgents } from "@/components/dev/dev-agents";
 import { DevPlans } from "@/components/dev/dev-plans";
 import { DevPaymentVerify } from "@/components/dev/dev-payment-verify";
 import { DevSecurity } from "@/components/dev/dev-security";
@@ -166,6 +167,8 @@ function DevPortalContent() {
       return <DevDashboard />;
     case "dev-schools":
       return <DevSchools />;
+    case "dev-agents":
+      return <DevAgents />;
     case "dev-plans":
       return <DevPlans />;
     case "dev-payments":
