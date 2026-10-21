@@ -195,7 +195,46 @@ model Agent {
   updatedAt           DateTime  @updatedAt
 
   schools             Tenant[]
+  commissions         AgentCommission[]
+  sessions            AgentSession[]
+  passwordHash        String    @default("") // A37-4b - bcrypt hash for portal login (empty = access not set up yet)
 
+  @@index([status])
+}
+
+// A37-4b - Agent portal sessions. A random token is issued on login or on
+// first-time access setup, and the portal sends it back to read its own
+// data. Tokens expire after 30 days.
+model AgentSession {
+  id        String   @id @default(cuid())
+  agentId   String
+  agent     Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([agentId])
+}
+
+// A37-4 - Commission ledger. One row per APPROVED school that an agent
+// referred. Created automatically the moment the dev approves a school whose
+// application carried that agent's referral code. Amount is a snapshot of
+// the agent's flat commissionPerSchool at approval time. The dev marks rows
+// paid after transferring money to the agent's bank account.
+model AgentCommission {
+  id         String    @id @default(cuid())
+  agentId    String
+  agent      Agent     @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  tenantId   String
+  schoolName String // snapshot - history survives school deletion
+  amount     Float     @default(0)
+  status     String    @default("pending") // pending | paid
+  paidAt     DateTime?
+  note       String    @default("") // e.g. bank transfer reference
+  createdAt  DateTime  @default(now())
+
+  @@unique([agentId, tenantId])
+  @@index([agentId])
   @@index([status])
 }
 

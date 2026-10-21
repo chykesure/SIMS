@@ -58,7 +58,7 @@ const footerSections = [
   {
     // A37 - Agent module public pages
     title: "Partnership",
-    links: ["Become an Agent", "Verify an Agent"],
+    links: ["Become an Agent", "Verify an Agent", "Agent Login"],
   },
 ]
 
@@ -66,6 +66,7 @@ const footerSections = [
 const linkHrefs: Record<string, string> = {
   "Become an Agent": "/agent-register",
   "Verify an Agent": "/verify-agent",
+  "Agent Login": "/agent-portal",
 }
 
 const socialLinks = [

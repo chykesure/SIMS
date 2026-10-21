@@ -156,6 +156,35 @@ export async function POST(request: Request) {
         }
       }
 
+      // A37-4 - Auto-record agent commission when approving a referred school.
+      // One ledger row per (agent, school) - the compound unique keeps this
+      // idempotent, so re-approving never duplicates money. Runs even if the
+      // agent was later suspended: the school genuinely came through them and
+      // the dev decides whether to mark the commission paid.
+      if (status === "approved" && updated.referredByAgentId) {
+        try {
+          const refAgent = await db.agent.findUnique({
+            where: { id: updated.referredByAgentId },
+          });
+          if (refAgent) {
+            await db.agentCommission.upsert({
+              where: {
+                agentId_tenantId: { agentId: refAgent.id, tenantId: updated.id },
+              },
+              create: {
+                agentId: refAgent.id,
+                tenantId: updated.id,
+                schoolName: updated.name,
+                amount: refAgent.commissionPerSchool,
+              },
+              update: {},
+            });
+          }
+        } catch (commErr) {
+          console.error("[School Approval] Failed to record agent commission:", commErr);
+        }
+      }
+
       await db.activityLog.create({
         data: {
           tenantId: schoolId,

@@ -10,6 +10,7 @@ const navLinks = [
   // A37 - Agent module public pages
   { label: "Become an Agent", href: "/agent-register" },
   { label: "Verify an Agent", href: "/verify-agent" },
+  { label: "Agent Login", href: "/agent-portal" },
   { label: "Resources", href: "#resources" },
   { label: "Blog", href: "#blog" },
   { label: "About", href: "#about" },

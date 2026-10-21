@@ -60,6 +60,7 @@ import {
 import { cn } from '@/lib/utils'
 import { motion } from 'framer-motion'
 import { toast } from 'sonner'
+import { DevAgentCommissions } from '@/components/dev/dev-agent-commissions'
 
 interface AgentRow {
   id: string
@@ -175,6 +176,9 @@ export function DevAgents() {
   // per-row "busy" (busyId.startsWith(a.id)) which shadows this name.
   const busy = busyId !== ''
 
+  // A37-4 - 'commissions' shows the commission ledger view instead
+  const [view, setView] = useState<'agents' | 'commissions'>('agents')
+
   const load = useCallback(async () => {
     try {
       const res = await fetch('/api/dev/agents')
@@ -283,6 +287,11 @@ export function DevAgents() {
     )
   })
 
+  // A37-4 - Commission ledger view
+  if (view === 'commissions') {
+    return <DevAgentCommissions onBack={() => setView('agents')} />
+  }
+
   return (
     <motion.div variants={container} initial="hidden" animate="show" className="space-y-6">
       {/* Header */}
@@ -297,6 +306,13 @@ export function DevAgents() {
           <Badge variant="secondary" className="h-6 px-2.5 text-sm font-semibold">
             {agents.length}
           </Badge>
+          <Button
+            className="ml-auto bg-emerald-600 text-white hover:bg-emerald-700"
+            onClick={() => setView('commissions')}
+          >
+            <Wallet className="mr-1 h-4 w-4" />
+            Commission Ledger
+          </Button>
         </div>
       </motion.div>
 
