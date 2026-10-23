@@ -150,7 +150,7 @@ export function DevSessions() {
       const filtered = all.filter(
         (s: { id: string; name: string; status?: string }) =>
           s.name.toLowerCase().includes(query.toLowerCase()) &&
-          s.status === "approved"
+          (s.status === "approved" || s.status === "active")
       );
       setSchools(filtered.slice(0, 10));
     } catch {

@@ -30,6 +30,25 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
+// A37-8 - Fallback pay-in account (the platform's own account). Used when a
+// school did NOT register through an agent, or when the agent's payout
+// details cannot be loaded. Kept in sync with lib/payment-accounts.ts.
+const PLATFORM_ACCOUNT = {
+    bankName: "OPay",
+    accountNumber: "7037933533",
+    accountName: "Chike Polycarp",
+};
+
+// A37-8 - The agent's own bank account, loaded from the directory API when
+// the school registered through that agent's referral code. The school pays
+// the registration fee straight into this account.
+interface PayoutAccount {
+    agentName: string;
+    bankName: string;
+    accountNumber: string;
+    accountName: string;
+}
+
 export default function PaymentUploadPage() {
     const navigate = useAppStore((s) => s.navigate);
     const registrationData = useAppStore((s) => s.registrationData);
@@ -44,6 +63,14 @@ export default function PaymentUploadPage() {
     const [isUploaded, setIsUploaded] = useState(false);
     const [dragOver, setDragOver] = useState(false);
     const [copiedField, setCopiedField] = useState<string | null>(null);
+
+    // A37-8 - agent payout account (null = pay the platform account)
+    const [agentAccount, setAgentAccount] = useState<PayoutAccount | null>(null);
+    const [agentAccountLoading, setAgentAccountLoading] = useState(
+        Boolean(registrationData?.referralCode)
+    );
+
+    const payTo = agentAccount ?? PLATFORM_ACCOUNT;
 
     // ─── If no registration data, redirect to register ──────────────────
     useEffect(() => {
@@ -73,6 +100,30 @@ export default function PaymentUploadPage() {
             }
         }
         checkExisting();
+    }, [registrationData]);
+
+    // --- A37-8: agent-referred schools pay the registration fee into the ---
+    // --- agent's own bank account, not the platform account.               --
+    useEffect(() => {
+        const code = registrationData?.referralCode;
+        if (!code) return;
+        const loadAgentAccount = async () => {
+            try {
+                const res = await fetch(
+                    `/api/agents/directory?code=${encodeURIComponent(code)}`
+                );
+                if (!res.ok) return;
+                const data = await res.json();
+                if (data.success && data.data?.payout) {
+                    setAgentAccount(data.data.payout);
+                }
+            } catch {
+                // Silent fail - page keeps the platform account as fallback
+            } finally {
+                setAgentAccountLoading(false);
+            }
+        };
+        loadAgentAccount();
     }, [registrationData]);
 
     // ─── Handle file selection ──────────────────────────────────────────
@@ -345,18 +396,25 @@ export default function PaymentUploadPage() {
                                         <p className="text-sm font-semibold text-slate-900 flex items-center gap-2">
                                             <Banknote className="h-4 w-4 text-slate-500" />
                                             Bank Payment Details
+                                            {agentAccount && (
+                                                <span className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700">
+                                                    Agent Account
+                                                </span>
+                                            )}
                                         </p>
                                         <div className="mt-3 space-y-3">
                                             <div className="flex items-center justify-between">
                                                 <div>
                                                     <p className="text-xs text-slate-400">Bank</p>
                                                     <p className="text-sm font-medium text-slate-700">
-                                                        OPay
+                                                        {agentAccountLoading ? "..." : payTo.bankName}
                                                     </p>
                                                 </div>
                                                 <button
                                                     type="button"
-                                                    onClick={() => copyToClipboard("OPay", "bank")}
+                                                    onClick={() =>
+                                                        copyToClipboard(payTo.bankName, "bank")
+                                                    }
                                                     className="text-xs text-slate-400 hover:text-slate-600 transition-colors"
                                                 >
                                                     {copiedField === "bank" ? (
@@ -372,13 +430,13 @@ export default function PaymentUploadPage() {
                                                         Account Number
                                                     </p>
                                                     <p className="text-sm font-mono font-semibold text-slate-700">
-                                                        7037933533
+                                                        {agentAccountLoading ? "..." : payTo.accountNumber}
                                                     </p>
                                                 </div>
                                                 <button
                                                     type="button"
                                                     onClick={() =>
-                                                        copyToClipboard("7037933533", "account")
+                                                        copyToClipboard(payTo.accountNumber, "account")
                                                     }
                                                     className="text-xs text-slate-400 hover:text-slate-600 transition-colors"
                                                 >
@@ -393,16 +451,13 @@ export default function PaymentUploadPage() {
                                                 <div>
                                                     <p className="text-xs text-slate-400">Account Name</p>
                                                     <p className="text-sm font-medium text-slate-700">
-                                                        Chike Polycarp
+                                                        {agentAccountLoading ? "..." : payTo.accountName}
                                                     </p>
                                                 </div>
                                                 <button
                                                     type="button"
                                                     onClick={() =>
-                                                        copyToClipboard(
-                                                            "Chike Polycarp",
-                                                            "name"
-                                                        )
+                                                        copyToClipboard(payTo.accountName, "name")
                                                     }
                                                     className="text-xs text-slate-400 hover:text-slate-600 transition-colors"
                                                 >
@@ -440,10 +495,21 @@ export default function PaymentUploadPage() {
                                         </div>
                                         <div className="mt-4 flex items-start gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2.5">
                                             <Info className="h-4 w-4 shrink-0 text-amber-500 mt-0.5" />
-                                            <p className="text-xs text-amber-700">
-                                                Make payment to the account above, then take a screenshot
-                                                of your receipt and upload it below.
-                                            </p>
+                                            {agentAccount ? (
+                                                <p className="text-xs text-amber-700">
+                                                    This payment goes directly to your agent{" "}
+                                                    <span className="font-semibold">
+                                                        {agentAccount.agentName}
+                                                    </span>{" "}
+                                                    who onboarded your school. Pay to the account above,
+                                                    then upload your receipt below.
+                                                </p>
+                                            ) : (
+                                                <p className="text-xs text-amber-700">
+                                                    Make payment to the account above, then take a screenshot
+                                                    of your receipt and upload it below.
+                                                </p>
+                                            )}
                                         </div>
                                     </div>
 

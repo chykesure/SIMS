@@ -33,6 +33,15 @@ export async function GET() {
       if (g.referredByAgentId) approvedMap.set(g.referredByAgentId, g._count._all);
     }
 
+    // A37-9 - unread messages each agent has sent (badge on the agents list)
+    const unreadGroups = await db.agentMessage.groupBy({
+      by: ["agentId"],
+      where: { sender: "agent", readByDev: false },
+      _count: { _all: true },
+    });
+    const unreadMap = new Map<string, number>();
+    for (const g of unreadGroups) unreadMap.set(g.agentId, g._count._all);
+
     const agentRows = agents.map((a) => {
       const approvedSchools = approvedMap.get(a.id) || 0;
       return {
@@ -61,6 +70,7 @@ export async function GET() {
         schoolsReferred: a._count.schools,
         approvedSchools,
         estimatedCommission: approvedSchools * a.commissionPerSchool,
+        unreadMessages: unreadMap.get(a.id) || 0,
       };
     });
 

@@ -141,6 +141,7 @@ interface RegistrationData {
   amountUSD: number;
   adminEmail: string;
   studentCount: number;
+  referralCode?: string; // A37-8 - present when the school registered via an agent
 }
 
 interface AppState {

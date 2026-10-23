@@ -358,7 +358,7 @@ export function DevSchoolDetail({ schoolId }: { schoolId: string }) {
                 </Button>
               </>
             )}
-            {school.status === 'approved' && (
+            {(school.status === 'approved' || school.status === 'active') && (
               <>
                 <Button size="sm" variant="outline" className="border-amber-200 text-xs text-amber-600 hover:bg-amber-50" onClick={() => setSuspendOpen(true)}>
                   <Ban className="mr-1 size-3.5" /> Suspend

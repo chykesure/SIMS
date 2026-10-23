@@ -12,18 +12,21 @@
 // Self-check marker: AGENT-REG-PAGE-A37
 // ============================================================
 
-import { useState, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   BadgeCheck,
   Building2,
   Camera,
   CheckCircle2,
   Copy,
+  Info,
   Loader2,
   Lock,
   Mail,
   MapPin,
+  Pencil,
   Phone,
   ShieldCheck,
   Smartphone,
@@ -53,6 +56,74 @@ const NIGERIAN_STATES = [
   "Ogun", "Ondo", "Osun", "Oyo", "Plateau", "Rivers", "Sokoto", "Taraba",
   "Yobe", "Zamfara",
 ];
+
+// A37-7 - Nigerian banks with their CBN/Paystack codes. The code is used
+// ONLY for the account-name lookup; the NAME is what gets saved to the
+// database. "Other" lets an applicant whose bank is missing still apply
+// (auto-verification is simply skipped for unlisted banks).
+const NIGERIAN_BANKS: { name: string; code: string }[] = [
+  { name: "GTBank", code: "058" },
+  { name: "Access Bank", code: "044" },
+  { name: "First Bank of Nigeria", code: "011" },
+  { name: "UBA", code: "033" },
+  { name: "Zenith Bank", code: "057" },
+  { name: "OPay", code: "999992" },
+  { name: "Moniepoint MFB", code: "50515" },
+  { name: "Kuda MFB", code: "50211" },
+  { name: "PalmPay", code: "999991" },
+  { name: "Ecobank", code: "050" },
+  { name: "Fidelity Bank", code: "070" },
+  { name: "FCMB", code: "214" },
+  { name: "Sterling Bank", code: "232" },
+  { name: "Stanbic IBTC Bank", code: "221" },
+  { name: "Union Bank of Nigeria", code: "032" },
+  { name: "Unity Bank", code: "215" },
+  { name: "Wema Bank", code: "035" },
+  { name: "ALAT by WEMA", code: "035A" },
+  { name: "Polaris Bank", code: "076" },
+  { name: "Keystone Bank", code: "082" },
+  { name: "Jaiz Bank", code: "301" },
+  { name: "TAJ Bank", code: "302" },
+  { name: "Lotus Bank", code: "303" },
+  { name: "Parallex Bank", code: "104" },
+  { name: "PremiumTrust Bank", code: "105" },
+  { name: "Providus Bank", code: "101" },
+  { name: "Titan Trust Bank", code: "102" },
+  { name: "Carbon", code: "565" },
+  { name: "Citibank Nigeria", code: "023" },
+  { name: "Standard Chartered", code: "068" },
+  { name: "SunTrust Bank", code: "100" },
+  { name: "HopePSB", code: "120002" },
+  { name: "MTN MoMo PSB", code: "120003" },
+  { name: "Airtel SmartCash PSB", code: "120004" },
+  { name: "9mobile 9Payment", code: "120001" },
+];
+const OTHER_BANK = "Other";
+// A37-7c - Paystack's special TEST-MODE bank (code 001). Resolving any
+// 10-digit number against it returns "TEST ACCOUNT <number>" with NO daily
+// limit, so the form can be tested as many times as needed. It only appears
+// in the dropdown while the server key is a TEST key (sk_test_...); in live
+// mode it is hidden automatically.
+const TEST_BANK = { name: "Paystack Test Bank (dev)", code: "001" };
+
+// A37-10 - Paystack failure strings are written for developers (e.g. "Test
+// mode daily limit of 3 live bank resolves exceeded..."). This is a PUBLIC
+// page, so recognised dev-speak is swapped for plain language an applicant
+// can act on. Unknown messages are left untouched.
+function friendlyResolveMessage(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("daily limit") ||
+    lower.includes("rate limit") ||
+    lower.includes("too many requests")
+  ) {
+    return (
+      "Instant name checking has hit its limit for now. No problem - " +
+      "type your account name below exactly as your bank knows it."
+    );
+  }
+  return raw;
+}
 
 const BENEFITS = [
   {
@@ -98,11 +169,123 @@ export default function AgentRegisterPage() {
   const [photoBusy, setPhotoBusy] = useState(false);
   const [idBusy, setIdBusy] = useState(false);
   const [copied, setCopied] = useState("");
+  // A37-7c - which Paystack mode is the server in? test shows the unlimited
+  // "Paystack Test Bank" option; live hides it automatically.
+  const [psMode, setPsMode] = useState<
+    "loading" | "test" | "live" | "unconfigured"
+  >("loading");
+  // A37-7 - bank account name verification state
+  const [bankSelect, setBankSelect] = useState("");
+  const [verifyState, setVerifyState] = useState<
+    "idle" | "checking" | "verified" | "failed" | "unavailable" | "manual"
+  >("idle");
+  const [verifyMsg, setVerifyMsg] = useState("");
+  const lastComboRef = useRef("");
   const photoRef = useRef<HTMLInputElement>(null);
   const idRef = useRef<HTMLInputElement>(null);
 
   const set = (key: FormKey, value: string) =>
     setForm((f) => ({ ...f, [key]: value }));
+
+  const bankCode = NIGERIAN_BANKS.find((b) => b.name === bankSelect)?.code || "";
+  // A37-10 - the Test Bank is a developer convenience. If a TEST key ever
+  // ships in a production build, public applicants must not see it (they
+  // could "verify" fake accounts). NODE_ENV is inlined at build time, so
+  // npm run dev keeps the option and npm run build + start hides it.
+  const BANK_OPTIONS =
+    psMode === "test" && process.env.NODE_ENV !== "production"
+      ? [...NIGERIAN_BANKS, TEST_BANK]
+      : NIGERIAN_BANKS;
+
+  const resetVerify = () => {
+    setVerifyState("idle");
+    setVerifyMsg("");
+  };
+
+  const handleBankSelect = (value: string) => {
+    setBankSelect(value);
+    lastComboRef.current = "";
+    if (value === OTHER_BANK) {
+      setForm((f) => ({ ...f, bankName: "" }));
+    } else if (value) {
+      setForm((f) => ({ ...f, bankName: value }));
+    }
+    resetVerify();
+  };
+
+  const handleAccountNumber = (raw: string) => {
+    const digits = raw.replace(/\D/g, "").slice(0, 10);
+    setForm((f) => ({ ...f, accountNumber: digits }));
+    lastComboRef.current = "";
+    resetVerify();
+  };
+
+  // A37-7 - once we have a 10-digit account number and a real bank, look up
+  // the account name (debounced so typing never spams the endpoint). If the
+  // server has no Paystack key it answers configured:false and the form
+  // falls back to manual entry gracefully.
+  useEffect(() => {
+    const digits = form.accountNumber;
+    if (digits.length !== 10 || !bankCode) return;
+    if (lastComboRef.current === `${bankCode}:${digits}`) return;
+    const timer = setTimeout(async () => {
+      lastComboRef.current = `${bankCode}:${digits}`;
+      setVerifyState("checking");
+      setVerifyMsg("");
+      try {
+        const res = await fetch("/api/agents/resolve-account", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ accountNumber: digits, bankCode }),
+        });
+        const data = await res.json();
+        if (data && data.verified && data.accountName) {
+          setForm((f) => ({ ...f, accountName: String(data.accountName) }));
+          setVerifyState("verified");
+        } else if (data && data.configured === false) {
+          setVerifyState("unavailable");
+          setVerifyMsg(String(data.message || "Verification is not configured."));
+        } else {
+          setVerifyState("failed");
+          setVerifyMsg(
+            friendlyResolveMessage(
+              String(
+                (data && data.message) ||
+                "We could not verify this account. Please type the account name manually."
+              )
+            )
+          );
+        }
+      } catch {
+        setVerifyState("failed");
+        setVerifyMsg(
+          "Could not reach the verification service. Please type the account name manually."
+        );
+      }
+    }, 700);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.accountNumber, bankCode]);
+
+  // A37-7c - ask the server once whether we are in Paystack test or live
+  // mode (the endpoint never returns the key itself, just the mode).
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/agents/resolve-account")
+      .then((r) => r.json())
+      .then((d) => {
+        if (cancelled) return;
+        if (d && d.mode === "test") setPsMode("test");
+        else if (d && d.mode === "live") setPsMode("live");
+        else setPsMode("unconfigured");
+      })
+      .catch(() => {
+        if (!cancelled) setPsMode("unconfigured");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const copyText = async (text: string, tag: string) => {
     try {
@@ -174,12 +357,16 @@ export default function AgentRegisterPage() {
       return;
     }
     if (!form.bankName.trim()) {
-      toast.error("Enter your bank name (your commission is paid there)");
+      toast.error(
+        bankSelect === OTHER_BANK
+          ? "Enter your bank name"
+          : "Select your bank from the list (or choose Other)"
+      );
       return;
     }
     const acct = form.accountNumber.replace(/\D/g, "");
-    if (acct.length < 6 || acct.length > 20) {
-      toast.error("Enter a valid bank account number (6-20 digits)");
+    if (acct.length !== 10) {
+      toast.error("Nigerian bank account numbers are exactly 10 digits");
       return;
     }
     if (!form.accountName.trim()) {
@@ -518,12 +705,22 @@ export default function AgentRegisterPage() {
                 <Label>
                   Bank Name <span className="text-red-500">*</span>
                 </Label>
-                <Input
-                  placeholder="e.g. GTBank, Opay, Moniepoint"
-                  value={form.bankName}
-                  onChange={(e) => set("bankName", e.target.value)}
-                  required
-                />
+                <Select
+                  value={bankSelect || undefined}
+                  onValueChange={handleBankSelect}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue placeholder="Select your bank" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {BANK_OPTIONS.map((b) => (
+                      <SelectItem key={b.code} value={b.name}>
+                        {b.name}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value={OTHER_BANK}>Other (not listed)</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-2">
                 <Label>
@@ -532,30 +729,92 @@ export default function AgentRegisterPage() {
                 <div className="relative">
                   <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <Input
-                    className="pl-10"
+                    className="pl-10 pr-12"
                     inputMode="numeric"
+                    maxLength={10}
                     placeholder="10 digits"
                     value={form.accountNumber}
-                    onChange={(e) =>
-                      set("accountNumber", e.target.value.replace(/\D/g, "").slice(0, 20))
-                    }
+                    onChange={(e) => handleAccountNumber(e.target.value)}
                     required
                   />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-medium text-slate-400">
+                    {form.accountNumber.length}/10
+                  </span>
                 </div>
               </div>
+              {bankSelect === OTHER_BANK && (
+                <div className="space-y-2 sm:col-span-2">
+                  <Label>
+                    Type Your Bank Name <span className="text-red-500">*</span>
+                  </Label>
+                  <Input
+                    placeholder="e.g. GTBank, Opay, Moniepoint"
+                    value={form.bankName}
+                    onChange={(e) => set("bankName", e.target.value)}
+                    required
+                  />
+                  <p className="text-xs text-slate-400">
+                    Your bank is not in our list yet - type the exact name. Account name
+                    auto-verification is skipped for unlisted banks.
+                  </p>
+                </div>
+              )}
               <div className="space-y-2 sm:col-span-2">
                 <Label>
                   Account Name <span className="text-red-500">*</span>
                 </Label>
-                <Input
-                  placeholder="Exactly as your bank knows it"
-                  value={form.accountName}
-                  onChange={(e) => set("accountName", e.target.value)}
-                  required
-                />
+                {verifyState === "checking" && (
+                  <div className="flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-700">
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                    Checking your account name with the bank...
+                  </div>
+                )}
+                {verifyState === "verified" && (
+                  <div className="flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3">
+                    <div className="flex items-start gap-2">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                      <div>
+                        <p className="text-sm font-semibold text-emerald-800">
+                          Verified account name
+                        </p>
+                        <p className="text-sm text-emerald-700">{form.accountName}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setVerifyState("manual")}
+                      className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-emerald-700 transition-colors hover:bg-emerald-100"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Edit
+                    </button>
+                  </div>
+                )}
+                {verifyState === "failed" && (
+                  <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <span>{verifyMsg}</span>
+                  </div>
+                )}
+                {(verifyState === "unavailable" || verifyState === "manual") &&
+                  verifyMsg && (
+                    <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+                      <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                      <span>{verifyMsg}</span>
+                    </div>
+                  )}
+                {verifyState !== "verified" && (
+                  <Input
+                    placeholder="Exactly as your bank knows it"
+                    value={form.accountName}
+                    onChange={(e) => set("accountName", e.target.value)}
+                    required
+                  />
+                )}
                 <p className="text-xs text-slate-400">
-                  Wrong account details delay your commission payments. Please confirm them
-                  carefully.
+                  {verifyState === "verified"
+                    ? "We confirmed this name with the bank, so your commission will always land safely."
+                    : "Wrong account details delay your commission payments. Please confirm them carefully."}
                 </p>
               </div>
             </div>

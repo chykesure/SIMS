@@ -151,13 +151,13 @@ export function DevMonthlyDues() {
       .then(r => r.json())
       .then(data => {
         const list = (data.schools || [])
-          .filter((s: { status: string }) => s.status === 'approved')
+          .filter((s: { status: string }) => s.status === 'approved' || s.status === 'active')
           .map((s: { id: string; name: string }) => ({ id: s.id, name: s.name }))
           .sort((a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name))
         setSchools(list)
         setSelectedSchoolIds(['all'])
       })
-      .catch(() => {})
+      .catch(() => { })
   }, [])
 
   const handleGenerate = async () => {

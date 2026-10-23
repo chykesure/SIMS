@@ -196,6 +196,7 @@ model Agent {
 
   schools             Tenant[]
   commissions         AgentCommission[]
+  messages            AgentMessage[]
   sessions            AgentSession[]
   passwordHash        String    @default("") // A37-4b - bcrypt hash for portal login (empty = access not set up yet)
 
@@ -236,6 +237,28 @@ model AgentCommission {
   @@unique([agentId, tenantId])
   @@index([agentId])
   @@index([status])
+}
+
+// A37-9 - Two-way messaging between the dev (platform) and each agent.
+// sender is "dev" or "agent". Files (PDF/image) are stored inline as base64,
+// same pattern as AgentFile / UploadedFile. Read flags power unread badges:
+// agent-sent rows flip readByDev when the dev opens the thread; dev-sent
+// rows flip readByAgent when the agent opens Messages in the portal.
+model AgentMessage {
+  id          String   @id @default(cuid())
+  agentId     String
+  agent       Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  sender      String   // "dev" | "agent"
+  body        String   @default("")
+  fileName    String   @default("")
+  fileType    String   @default("")
+  fileSize    Int      @default(0)
+  fileData    String   @default("")
+  readByDev   Boolean  @default(false)
+  readByAgent Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  @@index([agentId, createdAt])
 }
 
 // ==========================================

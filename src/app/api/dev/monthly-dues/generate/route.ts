@@ -2,7 +2,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 
-// POST — generate monthly dues for all approved schools (or specific tenant)
+// POST - generate monthly dues for all approved/active schools (or specific tenant)
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
     const targetMonth = month || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
     // Get schools to generate for
-    const where: Record<string, unknown> = { status: 'approved' };
+    const where: Record<string, unknown> = { status: { in: ['approved', 'active'] } };
     if (specificTenantId) where.id = specificTenantId;
 
     const tenants = await db.tenant.findMany({ where });
@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
     let skipped = 0;
 
     for (const tenant of tenants) {
-      // Use raw SQL — Prisma client strips monthlyDueNGN
+      // Use raw SQL - Prisma client strips monthlyDueNGN
       let amount = 0;
       if (tenant.plan) {
         const rows = await db.$queryRawUnsafe(

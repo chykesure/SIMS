@@ -13,7 +13,7 @@
 // Backed by /api/agents/portal (AGENT-PORTAL-API-A37)
 // ============================================================
 
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { toast } from 'sonner'
 import {
@@ -32,6 +32,12 @@ import {
     AlertTriangle,
     LogOut,
     UserCheck,
+    MessageSquare,
+    Paperclip,
+    Download,
+    Send,
+    RotateCcw,
+    X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -77,7 +83,28 @@ interface PortalData {
     }[]
 }
 
+// A37-9 - one message in the agent's thread with the Chyksys team
+interface PortalMsg {
+    id: string
+    sender: string
+    body: string
+    fileName: string
+    fileType: string
+    fileSize: number
+    createdAt: string
+}
+
 const TOKEN_KEY = 'chyksys_agent_token'
+
+// A37-9 - short timestamp for chat bubbles
+function msgTime(iso: string) {
+    return new Date(iso).toLocaleString('en-NG', {
+        day: 'numeric',
+        month: 'short',
+        hour: 'numeric',
+        minute: '2-digit',
+    })
+}
 
 const STATUS_LABELS: Record<string, string> = {
     approved: 'Verified Agent',
@@ -182,6 +209,15 @@ export default function AgentPortalPage() {
     const [authError, setAuthError] = useState('')
     const [busy, setBusy] = useState(false)
 
+    // A37-9 - messages with the Chyksys team
+    const [msgs, setMsgs] = useState<PortalMsg[]>([])
+    const [msgUnread, setMsgUnread] = useState(0)
+    const [msgLoading, setMsgLoading] = useState(false)
+    const [msgText, setMsgText] = useState('')
+    const [msgFile, setMsgFile] = useState<File | null>(null)
+    const [msgSending, setMsgSending] = useState(false)
+    const msgFileRef = useRef<HTMLInputElement>(null)
+
     useEffect(() => {
         setOrigin(window.location.origin)
     }, [])
@@ -191,6 +227,23 @@ export default function AgentPortalPage() {
         const json = await res.json()
         if (!res.ok || !json.success) throw new Error(json.message || 'Session expired')
         return json.data as PortalData
+    }, [])
+
+    // A37-9 - load the message thread with the Chyksys team
+    const loadMessages = useCallback(async (t: string) => {
+        setMsgLoading(true)
+        try {
+            const res = await fetch(`/api/agents/portal/messages?token=${encodeURIComponent(t)}`)
+            const json = await res.json()
+            if (res.ok && json.success) {
+                setMsgs(json.data.messages || [])
+                setMsgUnread(json.data.unreadBefore || 0)
+            }
+        } catch {
+            // silent - the messages section just keeps what it had
+        } finally {
+            setMsgLoading(false)
+        }
     }, [])
 
     useEffect(() => {
@@ -204,12 +257,13 @@ export default function AgentPortalPage() {
                 setToken(t)
                 setData(d)
                 setPhase('portal')
+                loadMessages(t)
             })
             .catch(() => {
                 localStorage.removeItem(TOKEN_KEY)
                 setPhase('auth')
             })
-    }, [fetchSession])
+    }, [fetchSession, loadMessages])
 
     const submitAuth = async () => {
         setAuthError('')
@@ -251,6 +305,7 @@ export default function AgentPortalPage() {
             setToken(json.data.token)
             setData(d)
             setPhase('portal')
+            loadMessages(json.data.token)
             toast.success(json.message || 'Welcome!')
         } catch (error) {
             setAuthError(error instanceof Error ? error.message : 'Sign in failed')
@@ -280,6 +335,62 @@ export default function AgentPortalPage() {
             .writeText(text)
             .then(() => toast.success(`${label} copied`))
             .catch(() => toast.error('Could not copy - long-press to copy manually'))
+    }
+
+    // A37-9 - refresh the thread every 30s while signed in
+    useEffect(() => {
+        if (phase !== 'portal' || !token) return
+        const iv = setInterval(() => {
+            loadMessages(token)
+        }, 30000)
+        return () => clearInterval(iv)
+    }, [phase, token, loadMessages])
+
+    const sendMsg = async () => {
+        if (!token) return
+        if (!msgText.trim() && !msgFile) {
+            toast.error('Type a message or attach a file first')
+            return
+        }
+        setMsgSending(true)
+        try {
+            let file: { name: string; type: string; size: number; data: string } | undefined
+            if (msgFile) {
+                const okTypes = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp']
+                if (!okTypes.includes(msgFile.type)) {
+                    toast.error('Only PDF, PNG, JPG or WEBP files are allowed')
+                    setMsgSending(false)
+                    return
+                }
+                if (msgFile.size > 5 * 1024 * 1024) {
+                    toast.error('File too large - max 5MB')
+                    setMsgSending(false)
+                    return
+                }
+                const data = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader()
+                    reader.onloadend = () => resolve(String(reader.result || ''))
+                    reader.onerror = () => reject(new Error('Could not read the file'))
+                    reader.readAsDataURL(msgFile)
+                })
+                file = { name: msgFile.name, type: msgFile.type, size: msgFile.size, data }
+            }
+            const res = await fetch('/api/agents/portal/messages', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token, body: msgText.trim(), file }),
+            })
+            const json = await res.json()
+            if (!res.ok || !json.success) throw new Error(json.message || 'Could not send your message')
+            setMsgText('')
+            setMsgFile(null)
+            if (msgFileRef.current) msgFileRef.current.value = ''
+            await loadMessages(token)
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'Could not send your message')
+        } finally {
+            setMsgSending(false)
+        }
     }
 
     // ---------- AUTH VIEW ----------
@@ -587,6 +698,141 @@ export default function AgentPortalPage() {
                     <MiniStat icon={School} label="Approved Schools" value={String(data.stats.approvedSchools)} tone="emerald" />
                     <MiniStat icon={Wallet} label="Pending Payout" value={formatNGN(data.stats.pendingCommission)} tone="amber" />
                     <MiniStat icon={BadgeCheck} label="Total Paid Out" value={formatNGN(data.stats.paidCommission)} tone="orange" />
+                </div>
+
+                {/* A37-9 - messages with the Chyksys team */}
+                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                            <MessageSquare className="h-4 w-4 text-[#1B2A4A]" />
+                            <p className="font-semibold text-slate-800">Messages</p>
+                            {msgUnread > 0 && (
+                                <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                                    {msgUnread} new
+                                </span>
+                            )}
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => loadMessages(token)}
+                            disabled={msgLoading}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                            <RotateCcw className={cn('h-3 w-3', msgLoading && 'animate-spin')} /> Refresh
+                        </button>
+                    </div>
+
+                    {/* thread */}
+                    <div className="mt-3 max-h-80 space-y-3 overflow-y-auto rounded-lg border border-slate-100 bg-[#FDF6F0]/60 p-3">
+                        {msgs.length === 0 && !msgLoading ? (
+                            <p className="py-6 text-center text-xs text-slate-400">
+                                No messages yet. The Chyksys team will reach you here, and you can write to them too.
+                            </p>
+                        ) : (
+                            msgs.map((m) => {
+                                const mine = m.sender === 'agent'
+                                return (
+                                    <div key={m.id} className={cn('flex', mine ? 'justify-end' : 'justify-start')}>
+                                        <div
+                                            className={cn(
+                                                'max-w-[85%] rounded-xl px-3 py-2 text-sm shadow-sm',
+                                                mine ? 'bg-[#C0522B] text-white' : 'border border-slate-200 bg-white text-slate-800'
+                                            )}
+                                        >
+                                            {m.body && <p className="whitespace-pre-wrap break-words">{m.body}</p>}
+                                            {m.fileName && (
+                                                <a
+                                                    href={`/api/agent-messages/file?id=${m.id}&token=${encodeURIComponent(token)}`}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className={cn(
+                                                        'mt-1 flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium underline-offset-2 hover:underline',
+                                                        mine ? 'bg-[#C0522B]/80 text-white' : 'bg-slate-100 text-[#C0522B]'
+                                                    )}
+                                                >
+                                                    <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                                                    <span className="truncate">{m.fileName}</span>
+                                                    <Download className="h-3.5 w-3.5 shrink-0" />
+                                                </a>
+                                            )}
+                                            <p className={cn('mt-1 text-[10px]', mine ? 'text-white/80' : 'text-slate-400')}>
+                                                {msgTime(m.createdAt)}
+                                            </p>
+                                        </div>
+                                    </div>
+                                )
+                            })
+                        )}
+                    </div>
+
+                    {/* composer */}
+                    <div className="mt-3 space-y-2">
+                        {msgFile && (
+                            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                                <span className="flex min-w-0 items-center gap-1.5 text-slate-600">
+                                    <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate">{msgFile.name}</span>
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setMsgFile(null)
+                                        if (msgFileRef.current) msgFileRef.current.value = ''
+                                    }}
+                                    className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-600"
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </button>
+                            </div>
+                        )}
+                        <div className="flex items-end gap-2">
+                            <input
+                                ref={msgFileRef}
+                                type="file"
+                                accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
+                                className="hidden"
+                                onChange={(e) => {
+                                    const f = e.target.files?.[0] || null
+                                    if (f && f.size > 5 * 1024 * 1024) {
+                                        toast.error('File too large - max 5MB')
+                                        return
+                                    }
+                                    setMsgFile(f)
+                                }}
+                            />
+                            <button
+                                type="button"
+                                onClick={() => msgFileRef.current?.click()}
+                                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-300 text-slate-500 hover:bg-slate-50"
+                            >
+                                <Paperclip className="h-4 w-4" />
+                            </button>
+                            <textarea
+                                value={msgText}
+                                onChange={(e) => setMsgText(e.target.value)}
+                                placeholder="Write to the Chyksys team..."
+                                rows={2}
+                                className="max-h-28 min-h-[40px] flex-1 resize-none rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-[#C0522B] focus:ring-2 focus:ring-[#C0522B]/20"
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault()
+                                        sendMsg()
+                                    }
+                                }}
+                            />
+                            <button
+                                type="button"
+                                onClick={sendMsg}
+                                disabled={msgSending || (!msgText.trim() && !msgFile)}
+                                className="inline-flex h-10 shrink-0 items-center justify-center rounded-lg bg-[#1B2A4A] px-4 text-sm font-semibold text-white hover:bg-[#2a3d63] disabled:opacity-50"
+                            >
+                                {msgSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                            </button>
+                        </div>
+                        <p className="text-[10px] text-slate-400">
+                            PDF, PNG, JPG or WEBP up to 5MB. Press Enter to send, Shift+Enter for a new line.
+                        </p>
+                    </div>
                 </div>
 
                 {/* referral toolkit + ID card */}

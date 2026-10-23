@@ -63,7 +63,7 @@ interface School {
   email: string | null
   phone: string | null
   state: string | null
-  status: 'pending' | 'approved' | 'rejected' | 'suspended'
+  status: 'pending' | 'approved' | 'active' | 'rejected' | 'suspended'
   plan: 'free' | 'basic' | 'intermediate' | 'premium' | 'growth'
   studentCount: number
   userCount: number
@@ -176,7 +176,11 @@ export function DevSchools() {
       !searchQuery ||
       school.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (school.email && school.email.toLowerCase().includes(searchQuery.toLowerCase()))
-    const matchesTab = activeTab === 'all' || school.status === activeTab
+    // 'active' = approved + payment verified - show under the Approved tab too
+    const matchesTab =
+      activeTab === 'all' ||
+      school.status === activeTab ||
+      (activeTab === 'approved' && school.status === 'active')
     return matchesSearch && matchesTab
   })
 
@@ -246,7 +250,9 @@ export function DevSchools() {
   const getStatusCounts = () => {
     const counts: Record<StatusFilter, number> = { all: schools.length, pending: 0, approved: 0, rejected: 0, suspended: 0 }
     schools.forEach((s) => {
-      if (s.status in counts) counts[s.status as keyof typeof counts]++
+      // 'active' (payment verified) is counted under Approved
+      if (s.status === 'active') counts.approved++
+      else if (s.status in counts) counts[s.status as keyof typeof counts]++
     })
     return counts
   }
@@ -492,7 +498,7 @@ export function DevSchools() {
                                 </Button>
                               </>
                             )}
-                            {school.status === 'approved' && (
+                            {(school.status === 'approved' || school.status === 'active') && (
                               <>
                                 <Button
                                   size="sm"

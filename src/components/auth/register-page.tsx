@@ -336,6 +336,9 @@ export default function RegisterPage() {
         amountUSD,
         adminEmail: adminEmail,
         studentCount: Number(studentCount) || 0,
+        // A37-8 - the payment page uses this to show the agent's own bank
+        // account so the school pays the registration fee to the agent.
+        ...(referredBy !== "none" ? { referralCode: referredBy } : {}),
       });
 
       setPendingSchoolName(schoolName);

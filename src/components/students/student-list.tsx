@@ -1144,6 +1144,7 @@ export default function StudentListView() {
       )}
 
       {/* Desktop Table */}
+            {/* Desktop Table */}
       {!loading && filteredStudents.length > 0 && (
         <>
           {/* Desktop: Table view */}

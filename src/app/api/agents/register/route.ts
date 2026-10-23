@@ -81,8 +81,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, message: "Enter your bank name (commission is paid to this bank)" }, { status: 400 });
     }
     const acctDigits = digitsOnly(accountNumber);
-    if (acctDigits.length < 6 || acctDigits.length > 20) {
-      return NextResponse.json({ success: false, message: "Enter a valid bank account number (6-20 digits)" }, { status: 400 });
+    if (acctDigits.length !== 10) {
+      return NextResponse.json({ success: false, message: "Nigerian bank account numbers are exactly 10 digits" }, { status: 400 });
     }
     if (!accountName) {
       return NextResponse.json({ success: false, message: "Enter the account name exactly as the bank knows it" }, { status: 400 });

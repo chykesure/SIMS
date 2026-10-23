@@ -12,7 +12,7 @@
 // Backed by GET/PATCH/DELETE /api/dev/agents (DEV-AGENTS-A37)
 // ============================================================
 
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -56,6 +56,12 @@ import {
   Copy,
   UserCheck,
   Handshake,
+  MessageSquare,
+  Paperclip,
+  Download,
+  Send,
+  FileText,
+  X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { motion } from 'framer-motion'
@@ -88,6 +94,21 @@ interface AgentRow {
   schoolsReferred: number
   approvedSchools: number
   estimatedCommission: number
+  unreadMessages: number
+}
+
+// A37-9 - one message in a dev<->agent thread (file bytes never included;
+// attachments download via /api/agent-messages/file?id=)
+interface MsgRow {
+  id: string
+  sender: string
+  body: string
+  fileName: string
+  fileType: string
+  fileSize: number
+  readByDev: boolean
+  readByAgent: boolean
+  createdAt: string
 }
 
 interface AgentStats {
@@ -107,6 +128,16 @@ const STATUS_BADGES: Record<string, { label: string; cls: string }> = {
   approved: { label: 'Approved', cls: 'border-emerald-200 bg-emerald-100 text-emerald-700' },
   suspended: { label: 'Suspended', cls: 'border-rose-200 bg-rose-100 text-rose-700' },
   declined: { label: 'Declined', cls: 'border-slate-200 bg-slate-100 text-slate-500' },
+}
+
+// A37-9 - short timestamp for chat bubbles
+function msgTime(iso: string) {
+  return new Date(iso).toLocaleString('en-NG', {
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+  })
 }
 
 const tabLabels: { value: StatusFilter; label: string }[] = [
@@ -169,6 +200,18 @@ export function DevAgents() {
   const [editNotes, setEditNotes] = useState('')
   const [profileDialog, setProfileDialog] = useState<AgentRow | null>(null)
   const [deleteDialog, setDeleteDialog] = useState<AgentRow | null>(null)
+
+  // A37-9 - dev <-> agent messages
+  const [msgDialog, setMsgDialog] = useState<{ open: boolean; agent: AgentRow | null }>({
+    open: false,
+    agent: null,
+  })
+  const [msgList, setMsgList] = useState<MsgRow[]>([])
+  const [msgLoading, setMsgLoading] = useState(false)
+  const [msgText, setMsgText] = useState('')
+  const [msgFile, setMsgFile] = useState<File | null>(null)
+  const [msgSending, setMsgSending] = useState(false)
+  const msgFileRef = useRef<HTMLInputElement>(null)
 
   // A37-3 FIX: true while ANY agent action (approve / decline / suspend /
   // save / delete) is in flight. The dialogs below sit OUTSIDE the table row
@@ -235,6 +278,89 @@ export function DevAgents() {
       toast.error(error instanceof Error ? error.message : 'Delete failed')
     } finally {
       setBusyId('')
+    }
+  }
+
+  // ---------- A37-9: messages with agents ----------
+  const loadMessages = useCallback(async (agentId: string) => {
+    setMsgLoading(true)
+    try {
+      const res = await fetch(`/api/dev/agent-messages?agentId=${encodeURIComponent(agentId)}`)
+      const json = await res.json()
+      if (!res.ok || !json.success) throw new Error(json.message || 'Failed to load messages')
+      setMsgList(json.data.messages || [])
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to load messages')
+    } finally {
+      setMsgLoading(false)
+    }
+  }, [])
+
+  const openMessages = (a: AgentRow) => {
+    setMsgDialog({ open: true, agent: a })
+    setMsgText('')
+    setMsgFile(null)
+    loadMessages(a.id)
+  }
+
+  const closeMessages = () => {
+    setMsgDialog({ open: false, agent: null })
+    load() // refresh the unread badges on the agent rows
+  }
+
+  // poll while the thread is open so agent replies arrive without a manual refresh
+  useEffect(() => {
+    if (!msgDialog.open || !msgDialog.agent) return
+    const agentId = msgDialog.agent.id
+    const iv = setInterval(() => loadMessages(agentId), 20000)
+    return () => clearInterval(iv)
+  }, [msgDialog, loadMessages])
+
+  const sendMsg = async () => {
+    const a = msgDialog.agent
+    if (!a) return
+    if (!msgText.trim() && !msgFile) {
+      toast.error('Type a message or attach a file first')
+      return
+    }
+    setMsgSending(true)
+    try {
+      let file: { name: string; type: string; size: number; data: string } | undefined
+      if (msgFile) {
+        const okTypes = ['application/pdf', 'image/png', 'image/jpeg', 'image/webp']
+        if (!okTypes.includes(msgFile.type)) {
+          toast.error('Only PDF, PNG, JPG or WEBP files are allowed')
+          setMsgSending(false)
+          return
+        }
+        if (msgFile.size > 5 * 1024 * 1024) {
+          toast.error('File too large - max 5MB')
+          setMsgSending(false)
+          return
+        }
+        const data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onloadend = () => resolve(String(reader.result || ''))
+          reader.onerror = () => reject(new Error('Could not read the file'))
+          reader.readAsDataURL(msgFile)
+        })
+        file = { name: msgFile.name, type: msgFile.type, size: msgFile.size, data }
+      }
+      const res = await fetch('/api/dev/agent-messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: a.id, body: msgText.trim(), file }),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.success) throw new Error(json.message || 'Could not send the message')
+      setMsgText('')
+      setMsgFile(null)
+      if (msgFileRef.current) msgFileRef.current.value = ''
+      await loadMessages(a.id)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not send the message')
+    } finally {
+      setMsgSending(false)
     }
   }
 
@@ -468,6 +594,20 @@ export function DevAgents() {
                     >
                       <Eye className="mr-1 h-3.5 w-3.5" />
                       Details
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="relative h-8 text-xs"
+                      onClick={() => openMessages(a)}
+                    >
+                      <MessageSquare className="mr-1 h-3.5 w-3.5" />
+                      Messages
+                      {a.unreadMessages > 0 && (
+                        <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">
+                          {a.unreadMessages}
+                        </span>
+                      )}
                     </Button>
                     {a.status === 'pending' && (
                       <>
@@ -813,6 +953,148 @@ export function DevAgents() {
                     )}
                   </ProfileSection>
                 )}
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* A37-9 - Messages thread with this agent */}
+      <Dialog open={msgDialog.open} onOpenChange={(open) => !open && closeMessages()}>
+        <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-xl">
+          {msgDialog.agent && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="flex flex-wrap items-center gap-2">
+                  <MessageSquare className="h-4 w-4 text-emerald-600" />
+                  Messages
+                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600">
+                    {msgDialog.agent.referralCode}
+                  </span>
+                </DialogTitle>
+                <DialogDescription>
+                  Chat with {msgDialog.agent.fullName}. They see your messages in their agent portal.
+                </DialogDescription>
+              </DialogHeader>
+
+              {/* thread */}
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+                {msgList.length === 0 && !msgLoading && (
+                  <p className="py-8 text-center text-xs text-slate-400">
+                    No messages yet. Say hello or attach a PDF for {msgDialog.agent.fullName.split(' ')[0]}.
+                  </p>
+                )}
+                {msgList.map((m) => {
+                  const mine = m.sender === 'dev'
+                  return (
+                    <div key={m.id} className={cn('flex', mine ? 'justify-end' : 'justify-start')}>
+                      <div
+                        className={cn(
+                          'max-w-[85%] rounded-xl px-3 py-2 text-sm shadow-sm',
+                          mine ? 'bg-emerald-600 text-white' : 'border border-slate-200 bg-white text-slate-800'
+                        )}
+                      >
+                        {m.body && <p className="whitespace-pre-wrap break-words">{m.body}</p>}
+                        {m.fileName && (
+                          <a
+                            href={`/api/agent-messages/file?id=${m.id}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={cn(
+                              'mt-1 flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium underline-offset-2 hover:underline',
+                              mine ? 'bg-emerald-700/60 text-white' : 'bg-slate-100 text-emerald-700'
+                            )}
+                          >
+                            <FileText className="h-3.5 w-3.5 shrink-0" />
+                            <span className="truncate">{m.fileName}</span>
+                            <Download className="h-3.5 w-3.5 shrink-0" />
+                          </a>
+                        )}
+                        <p className={cn('mt-1 text-[10px]', mine ? 'text-emerald-100/90' : 'text-slate-400')}>
+                          {msgTime(m.createdAt)}
+                          {mine && (m.readByAgent ? ' - Seen' : ' - Sent')}
+                        </p>
+                      </div>
+                    </div>
+                  )
+                })}
+                {msgLoading && (
+                  <div className="flex justify-center py-2">
+                    <Loader2 className="h-4 w-4 animate-spin text-slate-400" />
+                  </div>
+                )}
+              </div>
+
+              {/* composer */}
+              <div className="mt-3 space-y-2">
+                {msgFile && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                    <span className="flex min-w-0 items-center gap-1.5 text-slate-600">
+                      <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{msgFile.name}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMsgFile(null)
+                        if (msgFileRef.current) msgFileRef.current.value = ''
+                      }}
+                      className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-600"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+                <div className="flex items-end gap-2">
+                  <input
+                    ref={msgFileRef}
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null
+                      if (f && f.size > 5 * 1024 * 1024) {
+                        toast.error('File too large - max 5MB')
+                        return
+                      }
+                      setMsgFile(f)
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-9 shrink-0"
+                    onClick={() => msgFileRef.current?.click()}
+                  >
+                    <Paperclip className="h-4 w-4" />
+                  </Button>
+                  <Textarea
+                    value={msgText}
+                    onChange={(e) => setMsgText(e.target.value)}
+                    placeholder="Type a message..."
+                    rows={2}
+                    className="min-h-[38px] flex-1 resize-none text-sm"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault()
+                        sendMsg()
+                      }
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-9 shrink-0 bg-emerald-600 text-white hover:bg-emerald-700"
+                    disabled={msgSending || (!msgText.trim() && !msgFile)}
+                    onClick={sendMsg}
+                  >
+                    {msgSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                  </Button>
+                </div>
+                <p className="text-[10px] text-slate-400">
+                  PDF, PNG, JPG or WEBP up to 5MB. Press Enter to send, Shift+Enter for a new line.
+                </p>
               </div>
             </>
           )}

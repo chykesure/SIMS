@@ -192,6 +192,7 @@ function getActionIcon(type: ActivityItem['type']) {
 function getStatusBadge(status: string) {
   switch (status) {
     case 'approved':
+    case 'active':
       return <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]">Active</Badge>
     case 'pending':
       return <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 text-[10px]">Pending</Badge>
@@ -284,10 +285,10 @@ export function DevDashboard() {
         timestamp: log.createdAt,
         type: log.action.includes('registered') ? 'registration' as const
           : log.action.includes('approved') ? 'approval' as const
-          : log.action.includes('rejected') ? 'rejection' as const
-          : log.action.includes('plan') ? 'plan_change' as const
-          : log.action.includes('suspended') ? 'suspension' as const
-          : 'system' as const,
+            : log.action.includes('rejected') ? 'rejection' as const
+              : log.action.includes('plan') ? 'plan_change' as const
+                : log.action.includes('suspended') ? 'suspension' as const
+                  : 'system' as const,
       }))
       setStats({ ...data.stats, recentActivity: transformedActivity })
       if (data.financialStats) setFinancialStats(data.financialStats)
@@ -347,14 +348,14 @@ export function DevDashboard() {
 
   const recentSchools = useMemo(() => {
     return allSchools
-      .filter((s) => s.status === 'approved' || s.status === 'pending')
+      .filter((s) => s.status === 'approved' || s.status === 'active' || s.status === 'pending')
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
       .slice(0, 6)
   }, [allSchools])
 
   const topSchools = useMemo(() => {
     return [...allSchools]
-      .filter((s) => s.status === 'approved')
+      .filter((s) => s.status === 'approved' || s.status === 'active')
       .map((s) => ({ ...s, activityScore: s.students + s.teachers + s.examScores }))
       .sort((a, b) => b.activityScore - a.activityScore)
       .slice(0, 5)
@@ -363,7 +364,7 @@ export function DevDashboard() {
   const maxActivityScore = useMemo(() => topSchools.length > 0 ? topSchools[0].activityScore : 1, [topSchools])
 
   const moduleUsage = useMemo(() => {
-    const approvedSchools = allSchools.filter((s) => s.status === 'approved')
+    const approvedSchools = allSchools.filter((s) => s.status === 'approved' || s.status === 'active')
     return {
       finance: approvedSchools.filter((s) => s.payments > 0).length,
       inventory: approvedSchools.filter((s) => s.inventoryItems > 0).length,
