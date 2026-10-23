@@ -341,7 +341,10 @@ model LoginHistory {
   createdAt DateTime @default(now())
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  user   User   @relation(fields: [userId], references: [id])
+// A37-11 - cascade: login history is an audit log of the user and must
+  // never block user deletion (P2003 LoginHistory_userId_fkey). Mirrors
+  // UserRole.user, which already cascades.
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Student {

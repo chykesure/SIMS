@@ -35,12 +35,28 @@ export async function GET(request: Request) {
       take: 500,
     });
 
-    const [total, mcqCount, tfCount, theoryCount] = await Promise.all([
-      db.cbtQuestion.count({ where: { tenantId } }),
-      db.cbtQuestion.count({ where: { tenantId, type: "MCQ" } }),
-      db.cbtQuestion.count({ where: { tenantId, type: "TRUE_FALSE" } }),
-      db.cbtQuestion.count({ where: { tenantId, type: "THEORY" } }),
-    ]);
+    // A37-12b - one groupBy instead of four parallel counts. This route used
+    // to demand 5 pool connections per page open (findMany + 4 counts in
+    // Promise.all), exactly the kind of burst that trips Supabase
+    // EMAXCONNSESSION (pool_size 15 in session mode). groupBy returns all
+    // four numbers in a single query.
+    const typeGroups = await db.cbtQuestion.groupBy({
+      by: ["type"],
+      _count: { _all: true },
+      where: { tenantId },
+    });
+
+    let total = 0;
+    let mcqCount = 0;
+    let tfCount = 0;
+    let theoryCount = 0;
+    for (const group of typeGroups) {
+      const n = group._count._all;
+      total += n;
+      if (group.type === "MCQ") mcqCount = n;
+      else if (group.type === "TRUE_FALSE") tfCount = n;
+      else if (group.type === "THEORY") theoryCount = n;
+    }
 
     return NextResponse.json({
       success: true,

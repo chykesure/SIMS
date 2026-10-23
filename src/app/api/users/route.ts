@@ -314,13 +314,39 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    await db.user.delete({
-      where: { id },
-    });
+    // A37-11 - delete audit children first, then the user, atomically.
+    // LoginHistory had no DB cascade (schema now fixed), so without this a
+    // user who has ever logged in could never be deleted (P2003
+    // LoginHistory_userId_fkey). UserRole already cascades in the database.
+    await db.$transaction([
+      db.loginHistory.deleteMany({ where: { userId: id } }),
+      db.user.delete({ where: { id } }),
+    ]);
 
     return NextResponse.json({ success: true, message: "User deleted successfully" });
   } catch (error) {
     console.error("Error deleting user:", error);
+    // A37-11 - a foreign-key block is a data situation, not a server error:
+    // explain it instead of returning a raw 500.
+    const code =
+      typeof error === "object" && error !== null
+        ? (error as { code?: string }).code
+        : undefined;
+    if (code === "P2003") {
+      const constraint =
+        typeof error === "object" && error !== null
+          ? (error as { meta?: { constraint?: string } }).meta?.constraint
+          : undefined;
+      return NextResponse.json(
+        {
+          success: false,
+          message:
+            "This account still has linked records that prevent deletion. Update the database schema (npx prisma db push) and try again.",
+          constraint: constraint || "unknown",
+        },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(
       { success: false, message: "Failed to delete user" },
       { status: 500 }
