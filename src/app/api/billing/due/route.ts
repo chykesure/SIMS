@@ -1,6 +1,7 @@
 // src/app/api/billing/due/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { sendDevApprovalEmail } from '@/lib/dev-approval-mail';
 
 // Helper: get monthlyDueNGN for a tenant using raw SQL
 async function getMonthlyRate(tenantPlan: string | null): Promise<number> {
@@ -80,7 +81,19 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    return NextResponse.json({ success: true, message: 'Payment evidence uploaded. Awaiting verification.', due: updated });
+    // A37-13 - email the dev an approval request with the evidence attached.
+    // A mail failure must never block the upload, hence the try/catch.
+    try {
+      await sendDevApprovalEmail({
+        kind: 'due',
+        origin: new URL(req.url).origin,
+        record: updated,
+      });
+    } catch (mailError) {
+      console.error('Dev approval email failed:', mailError);
+    }
+
+    return NextResponse.json({ success: true, message: 'Payment evidence uploaded. Awaiting verification.', due: updated }); return NextResponse.json({ success: true, message: 'Payment evidence uploaded. Awaiting verification.', due: updated });
   } catch (err: unknown) {
     console.error('Billing POST error:', err);
     return NextResponse.json({ message: 'Server error' }, { status: 500 });

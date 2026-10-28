@@ -1,6 +1,7 @@
 //src/app/api/auth/register-payment-evidence/route.ts
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { sendDevApprovalEmail } from "@/lib/dev-approval-mail";
 
 // POST /api/auth/register-payment-evidence
 // Unauthenticated — used right after registration before login
@@ -116,6 +117,18 @@ export async function POST(request: Request) {
         details: `Payment evidence uploaded by ${adminEmail} for "${targetPlan || tenant.plan}" plan (₦${(amountNGN ?? 0).toLocaleString()}). Awaiting Cloud Engineer verification.`,
       },
     });
+
+    // A37-13 - email the dev an approval request with the evidence attached.
+    // A mail failure must never block the upload, hence the try/catch.
+    try {
+      await sendDevApprovalEmail({
+        kind: "evidence",
+        origin: new URL(request.url).origin,
+        record: evidence,
+      });
+    } catch (mailError) {
+      console.error("Dev approval email failed:", mailError);
+    }
 
     return NextResponse.json({
       success: true,
