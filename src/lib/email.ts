@@ -2,15 +2,35 @@
 
 import nodemailer from "nodemailer";
 
-const transporter = nodemailer.createTransport({
-  host: "chyksys.com",
-  port: 465,
-  secure: true,
-  auth: {
-    user: "info@chyksys.com",
-    pass: process.env.SMTP_EMAIL_PASS,
-  },
-});
+// A37-13b - host/port are overridable, and connect failures on the implicit
+// SSL port (465) automatically retry on the submission port (587). Some
+// networks (and some hosts) block outbound 465, which showed up as
+// "connect ETIMEDOUT ... :465" and silently killed the registration emails.
+const SMTP_HOST = process.env.SMTP_EMAIL_HOST || "chyksys.com";
+const SMTP_PORT = Number(process.env.SMTP_EMAIL_PORT || 465);
+
+function buildTransport(port: number) {
+  return nodemailer.createTransport({
+    host: SMTP_HOST,
+    port,
+    secure: port === 465,
+    auth: {
+      user: "info@chyksys.com",
+      pass: process.env.SMTP_EMAIL_PASS,
+    },
+    connectionTimeout: 15000,
+  });
+}
+
+function isConnectFailure(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || "";
+  return (
+    code === "ETIMEDOUT" ||
+    code === "ESOCKET" ||
+    code === "ECONNREFUSED" ||
+    code === "ECONNRESET"
+  );
+}
 
 interface SendEmailParams {
   to: string;
@@ -32,15 +52,27 @@ interface RegistrationEmailParams {
 }
 
 export async function sendEmail({ to, subject, html }: SendEmailParams): Promise<boolean> {
+  const mailOptions = {
+    from: `"Chyksys" <info@chyksys.com>`,
+    to,
+    subject,
+    html,
+  };
   try {
-    await transporter.sendMail({
-      from: `"SchoolDesk" <info@chyksys.com>`,
-      to,
-      subject,
-      html,
-    });
+    await buildTransport(SMTP_PORT).sendMail(mailOptions);
     return true;
   } catch (error) {
+    // A37-13b - port 465 unreachable on this network? Retry via 587.
+    if (SMTP_PORT === 465 && isConnectFailure(error)) {
+      console.warn("Email: port 465 unreachable, retrying on port 587...");
+      try {
+        await buildTransport(587).sendMail(mailOptions);
+        return true;
+      } catch (error587) {
+        console.error("Failed to send email on ports 465 and 587:", error587);
+        return false;
+      }
+    }
     console.error("Failed to send email:", error);
     return false;
   }

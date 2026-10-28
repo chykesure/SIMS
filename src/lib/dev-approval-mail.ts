@@ -13,9 +13,15 @@ import crypto from "crypto";
 import nodemailer from "nodemailer";
 
 // --- Configuration (all optional - mail is skipped when not configured) -----
-
 const GMAIL_USER = process.env.DEV_GMAIL_USER || "";
 const GMAIL_APP_PASS = (process.env.DEV_GMAIL_APP_PASS || "").replace(/\s+/g, "");
+
+// A37-13b - host/port are overridable for networks that block port 465.
+// If the submission connection cannot be established on 465, sending falls
+// back to port 587 (STARTTLS) automatically - most firewalls that block
+// 465 still allow 587.
+const SMTP_HOST = process.env.DEV_SMTP_HOST || "smtp.gmail.com";
+const SMTP_PORT = Number(process.env.DEV_SMTP_PORT || 465);
 
 // How long the Approve / Reject links stay clickable.
 const TOKEN_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
@@ -116,20 +122,37 @@ export function verifyApprovalToken(q: URLSearchParams): TokenCheck {
 
 let transporter: ReturnType<typeof nodemailer.createTransport> | null = null;
 
+function buildTransport(port: number) {
+  return nodemailer.createTransport({
+    host: SMTP_HOST,
+    port,
+    secure: port === 465,
+    auth: {
+      user: GMAIL_USER,
+      pass: GMAIL_APP_PASS,
+    },
+    connectionTimeout: 15000,
+  });
+}
+
 function getTransporter() {
   if (!mailConfigured()) return null;
   if (!transporter) {
-    transporter = nodemailer.createTransport({
-      host: "smtp.gmail.com",
-      port: 465,
-      secure: true,
-      auth: {
-        user: GMAIL_USER,
-        pass: GMAIL_APP_PASS,
-      },
-    });
+    transporter = buildTransport(SMTP_PORT);
   }
   return transporter;
+}
+
+// True when the failure looks like "the network would not let us connect"
+// rather than a rejected password or a refused message.
+function isConnectFailure(error: unknown): boolean {
+  const code = (error as { code?: string })?.code || "";
+  return (
+    code === "ETIMEDOUT" ||
+    code === "ESOCKET" ||
+    code === "ECONNREFUSED" ||
+    code === "ECONNRESET"
+  );
 }
 
 // --- Records accepted by the mailer -----------------------------------------
@@ -276,7 +299,13 @@ export async function sendDevApprovalEmail(params: {
   origin: string;
   record: EvidenceRecord | DueRecord;
 }): Promise<void> {
-  if (!mailConfigured()) return; // silently skip when not configured
+  if (!mailConfigured()) {
+    // A37-13 - visible trace so a missing config is never a silent no-op
+    console.warn(
+      "Dev approval email SKIPPED: DEV_GMAIL_USER / DEV_GMAIL_APP_PASS are not set"
+    );
+    return;
+  }
   const tx = getTransporter();
   if (!tx) return;
 
@@ -359,11 +388,28 @@ export async function sendDevApprovalEmail(params: {
     `
   );
 
-  await tx.sendMail({
+  const mailOptions = {
     from: `"Chyksys Approvals" <${GMAIL_USER}>`,
     to: GMAIL_USER,
     subject,
     html,
     attachments,
-  });
+  };
+
+  try {
+    await tx.sendMail(mailOptions);
+  } catch (sendError) {
+    // A37-13b - port 465 blocked on this network? Retry via 587 (STARTTLS).
+    if (SMTP_PORT === 465 && isConnectFailure(sendError)) {
+      console.warn(
+        "Dev approval email: port 465 unreachable, retrying on port 587..."
+      );
+      await buildTransport(587).sendMail(mailOptions);
+    } else {
+      throw sendError;
+    }
+  }
+  console.log(
+    `Dev approval email SENT to ${GMAIL_USER} (${kind}: ${record.id})`
+  );
 }
