@@ -213,6 +213,12 @@ function AdminPortalContent() {
       return <ResultView />;
     case "grading":
       return <GradingView />;
+    // A38-2 - admins get the Score Entry page too. This switch had no case
+    // for "teacher-scores", so clicking the sidebar's Score Entry item kept
+    // the URL at ?p=teacher-scores but silently rendered the dashboard.
+    case "teacher-scores":
+    case "exam-score-entry":
+      return <TeacherScores />;
     case "card-settings":
       return <CardSettingsView />;
     case "broadsheet":
