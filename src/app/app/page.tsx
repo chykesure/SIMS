@@ -2,7 +2,7 @@
 "use client";
 
 import "@/lib/fetch-interceptor";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useAppStore } from "@/store/index";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Header } from "@/components/layout/header";
@@ -268,10 +268,25 @@ function AdminPortalContent() {
 
 export default function Home() {
   const { currentPage, isAuthenticated, isSuperAdmin, isImpersonating, impersonatedTenantName, sidebarOpen, tenant, user, selectedSchoolId, stopImpersonation } = useAppStore();
+  const hydrateSession = useAppStore((s) => s.hydrateSession);
+
+  // A38 - restore the persisted session after mount, before any portal UI
+  // renders. Rendering the portal before this ran would fire authenticated
+  // API calls without tenant headers, and restoring at module scope broke
+  // SSR hydration - the ready gate solves both.
+  const [sessionReady, setSessionReady] = useState(false);
+  useEffect(() => {
+    hydrateSession();
+    setSessionReady(true);
+  }, [hydrateSession]);
 
   useEffect(() => {
     fetch("/api/auth/seed", { method: "POST" }).catch(() => { });
   }, []);
+
+  // First paint (and SSR) render nothing - one frame, then the session is
+  // restored and the correct portal appears.
+  if (!sessionReady) return null;
 
   // Auth pages
   if (currentPage === "login") return <LoginPage />;

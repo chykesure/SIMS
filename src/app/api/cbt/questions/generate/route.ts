@@ -28,7 +28,7 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getTenantId, getUserId, isStaffRole, jsonError } from "@/lib/cbt";
 import { groqModelCandidates, openaiModelCandidates, geminiModelCandidates } from "@/lib/ai-models";
-import { difficultyCalibration, schemeBlock, type SchemeEntryLite } from "@/lib/ai-calibration";
+import { difficultyCalibration, schemeBlock, systemPromptFor, parseClassLevel, type SchemeEntryLite } from "@/lib/ai-calibration";
 
 const DAILY_LIMIT = parseInt(process.env.TEACHER_DAILY_AI_LIMIT || process.env.AI_DAILY_LIMIT || "20", 10);
 const MAX_PER_BATCH = 70;   // questions per request (client picks 5..70)
@@ -44,6 +44,10 @@ const SYSTEM_PROMPT =
   "You write ORIGINAL questions aligned with the NERDC curriculum. " +
   "Always respond with pure valid JSON only - no markdown fences, no commentary.";
 
+// A38 - kept as the senior/unknown fallback; stage-matched prompts come from
+// systemPromptFor() so junior/primary/nursery classes never get JAMB/WAEC-standard
+// questions. See ai-calibration.ts.
+
 function resolveProvider(): { name: string; key: string }[] {
   const providers: { name: string; key: string }[] = [];
   if (process.env.GROQ_API_KEY) providers.push({ name: "groq", key: process.env.GROQ_API_KEY });
@@ -52,7 +56,7 @@ function resolveProvider(): { name: string; key: string }[] {
   return providers;
 }
 
-async function callGroq(prompt: string, apiKey: string): Promise<string> {
+async function callGroq(prompt: string, apiKey: string, systemPrompt: string): Promise<string> {
   const candidates = await groqModelCandidates(apiKey);
   let lastError: Error | null = null;
   const tried = new Set<string>();
@@ -99,7 +103,7 @@ async function callGroq(prompt: string, apiKey: string): Promise<string> {
   throw lastError || new Error("Groq: no working model found");
 }
 
-async function callOpenAI(prompt: string, apiKey: string): Promise<string> {
+async function callOpenAI(prompt: string, apiKey: string, systemPrompt: string): Promise<string> {
   const candidates = await openaiModelCandidates(apiKey);
   let lastError: Error | null = null;
   const tried = new Set<string>();
@@ -145,7 +149,7 @@ async function callOpenAI(prompt: string, apiKey: string): Promise<string> {
   throw lastError || new Error("OpenAI: no working model found");
 }
 
-async function callGemini(prompt: string, apiKey: string): Promise<string> {
+async function callGemini(prompt: string, apiKey: string, systemPrompt: string): Promise<string> {
   const candidates = await geminiModelCandidates(apiKey);
   let lastError: Error | null = null;
   const tried = new Set<string>();
@@ -250,12 +254,28 @@ function buildChunkPrompt(opts: {
 }): string {
   const { subject, classLevel, topics, difficulty, count, batchNo, totalBatches, avoidStems, schemeContext, calibration } = opts;
 
+  // A38 - stage-aware difficulty guide: JAMB/WAEC wording is only correct for
+  // senior classes. Junior/primary classes are calibrated to their own exams
+  // (BECE / common entrance) so "Medium" no longer means senior standard.
+  const stage = parseClassLevel(classLevel).stage;
   const difficultyGuide =
-    difficulty === "Easy"
-      ? "Easy = direct recall and single-step questions."
-      : difficulty === "Hard"
-        ? "Hard = multi-step reasoning, calculation or analysis."
-        : "Medium = application and understanding, the typical JAMB/WAEC standard.";
+    stage === "junior"
+      ? difficulty === "Easy"
+        ? "Easy = direct recall of what was taught in class, single-step."
+        : difficulty === "Hard"
+          ? "Hard = confident JSS level: two-step questions on taught topics, still BECE-bounded."
+          : "Medium = solid JSS class-test standard (BECE preparation), NOT JAMB/WAEC standard."
+      : stage === "primary" || stage === "nursery"
+        ? difficulty === "Easy"
+          ? "Easy = direct recall with very familiar examples."
+          : difficulty === "Hard"
+            ? "Hard = slightly less familiar examples, same simple wording."
+            : "Medium = simple understanding questions with everyday examples."
+        : difficulty === "Easy"
+          ? "Easy = direct recall and single-step questions."
+          : difficulty === "Hard"
+            ? "Hard = multi-step reasoning, calculation or analysis."
+            : "Medium = application and understanding, the typical JAMB/WAEC standard.";
 
   const topicBlock =
     topics.length === 1
@@ -425,12 +445,26 @@ function buildTheoryChunkPrompt(opts: {
 }): string {
   const { subject, classLevel, topics, difficulty, count, batchNo, totalBatches, avoidStems, schemeContext, calibration } = opts;
 
+  // A38 - stage-aware difficulty guide (matches the objective prompt)
+  const stage = parseClassLevel(classLevel).stage;
   const difficultyGuide =
-    difficulty === "Easy"
-      ? "Easy = direct recall - define, state or list style questions."
-      : difficulty === "Hard"
-        ? "Hard = multi-part analysis, evaluation and extended calculation."
-        : "Medium = the typical WAEC/NECO Paper 2 standard.";
+    stage === "junior"
+      ? difficulty === "Easy"
+        ? "Easy = direct recall - define, state or list style questions from the taught lessons."
+        : difficulty === "Hard"
+          ? "Hard = confident JSS level: structured questions on taught topics, still BECE-bounded."
+          : "Medium = solid JSS class-test standard (BECE preparation), NOT WAEC/NECO senior standard."
+      : stage === "primary" || stage === "nursery"
+        ? difficulty === "Easy"
+          ? "Easy = direct recall - name, list or match style questions."
+          : difficulty === "Hard"
+            ? "Hard = slightly longer answers, same simple wording."
+            : "Medium = short simple answers in the pupil's own words."
+        : difficulty === "Easy"
+          ? "Easy = direct recall - define, state or list style questions."
+          : difficulty === "Hard"
+            ? "Hard = multi-part analysis, evaluation and extended calculation."
+            : "Medium = the typical WAEC/NECO Paper 2 standard.";
 
   const topicBlock =
     topics.length === 1
@@ -450,7 +484,7 @@ function buildTheoryChunkPrompt(opts: {
   return `Write ${count} ORIGINAL theory questions (exam Paper 2 / essay style).
 
 SUBJECT: ${subject}
-CLASS LEVEL: ${classLevel || "Senior Secondary"}
+CLASS LEVEL: ${classLevel || "as stated in the AGE & DIFFICULTY CALIBRATION below"}
  ${topicBlock}${schemeContext ? `\n\n${schemeContext}` : ""}
 DIFFICULTY: ${difficulty} - ${difficultyGuide}
  ${calibration}${batchBlock}${avoidBlock}
@@ -672,21 +706,21 @@ export async function POST(request: Request) {
           ? [{ qType: "theory", count }]
           : hasCustomSplit
             ? (() => {
-                const obj = Math.max(0, Math.min(MAX_PER_BATCH, objCountRaw));
-                const th = Math.max(0, Math.min(MAX_PER_BATCH - obj, theoryCountRaw));
-                return [
-                  ...(obj > 0 ? [{ qType: "objective" as const, count: obj }] : []),
-                  ...(th > 0 ? [{ qType: "theory" as const, count: th }] : []),
-                ];
-              })()
+              const obj = Math.max(0, Math.min(MAX_PER_BATCH, objCountRaw));
+              const th = Math.max(0, Math.min(MAX_PER_BATCH - obj, theoryCountRaw));
+              return [
+                ...(obj > 0 ? [{ qType: "objective" as const, count: obj }] : []),
+                ...(th > 0 ? [{ qType: "theory" as const, count: th }] : []),
+              ];
+            })()
             : (() => {
-                const objCount = Math.max(1, Math.round(count * 0.6));
-                const theoryCount = Math.max(count - objCount, count >= 2 ? 1 : 0);
-                return [
-                  { qType: "objective" as const, count: objCount },
-                  { qType: "theory" as const, count: theoryCount },
-                ];
-              })();
+              const objCount = Math.max(1, Math.round(count * 0.6));
+              const theoryCount = Math.max(count - objCount, count >= 2 ? 1 : 0);
+              return [
+                { qType: "objective" as const, count: objCount },
+                { qType: "theory" as const, count: theoryCount },
+              ];
+            })();
 
     // Chunked generation (A34: theory chunks are 5 - marking guides are long)
     const sizes: number[] = [];
@@ -701,6 +735,9 @@ export async function POST(request: Request) {
 
     // A30-B2 - age & difficulty calibration attached to EVERY AI call
     const calibration = difficultyCalibration(classLevel, difficulty);
+    // A38 - the system prompt is matched to the class stage (junior/primary
+    // classes no longer get a JAMB/WAEC-standard writer persona)
+    const systemPrompt = systemPromptFor(classLevel);
 
     // Topic assignment: with at least as many topics as batches, each batch
     // focuses on ONE topic (round-robin) so parallel batches never share a
@@ -739,9 +776,9 @@ export async function POST(request: Request) {
       const attempts: string[] = [];
       for (const provider of providers) {
         try {
-          if (provider.name === "groq") rawText = await callGroq(prompt, provider.key);
-          else if (provider.name === "openai") rawText = await callOpenAI(prompt, provider.key);
-          else rawText = await callGemini(prompt, provider.key);
+          if (provider.name === "groq") rawText = await callGroq(prompt, provider.key, systemPrompt);
+          else if (provider.name === "openai") rawText = await callOpenAI(prompt, provider.key, systemPrompt);
+          else rawText = await callGemini(prompt, provider.key, systemPrompt);
           break;
         } catch (err: unknown) {
           attempts.push(`${provider.name}: ${err instanceof Error ? err.message : "failed"}`);

@@ -369,7 +369,17 @@ export async function tickAttempt(
   }
 
   const windowClosed = now.getTime() > examEndsAt.getTime();
-  const elapsed = Math.max(0, Math.floor((now.getTime() - lastActive.getTime()) / 1000));
+  // A38 - OUTAGE GRACE: the clock is only meant to run while the student is
+  // connected (it deducts between confirmed pings). Before this fix a network
+  // outage was charged in FULL on the next successful ping: a student who
+  // paused at 8:00 during a 3-minute drop came back to 5:00. Now a gap longer
+  // than the heartbeat window is treated as a disconnection and at most
+  // HEARTBEAT_GRACE_SECONDS is charged no matter how long the outage lasted -
+  // the countdown effectively pauses while offline. The exam window (endsAt)
+  // remains the absolute backstop for the whole cohort.
+  const HEARTBEAT_GRACE_SECONDS = 60; // heartbeat fires every 20s; 60s absorbs normal jitter
+  const rawElapsed = Math.max(0, Math.floor((now.getTime() - lastActive.getTime()) / 1000));
+  const elapsed = Math.min(rawElapsed, HEARTBEAT_GRACE_SECONDS);
   remaining = remaining - elapsed;
 
   if (remaining <= 0 || windowClosed) {

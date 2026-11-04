@@ -77,6 +77,53 @@ export function parseClassLevel(rawClassName: string): ClassLevel {
 // ─── Difficulty calibration ─────────────────────────────────────────────────
 
 /**
+ * A38 - stage-aware SYSTEM prompt. The old static system prompt announced
+ * "expert Nigerian exam question writer for JAMB and WAEC style tests" on every
+ * call, which pulled ALL questions (even JSS1 / primary) toward senior-secondary
+ * exam difficulty and overrode the age calibration in the user message. The
+ * system prompt is now matched to the class stage so the model's target level
+ * is locked before any user instructions arrive.
+ */
+export function systemPromptFor(rawClassName: string): string {
+  const lvl = parseClassLevel(rawClassName);
+
+  const jsonRule =
+    "Always respond with pure valid JSON only - no markdown fences, no commentary.";
+
+  switch (lvl.stage) {
+    case "nursery":
+      return (
+        "You are an expert Nigerian early-childhood (nursery/kindergarten) classwork writer. " +
+        "You write ORIGINAL, playful, picture-simple questions in words a 4-year-old speaks daily. " +
+        "You never write exam-standard or JAMB/WAEC-style content. " + jsonRule
+      );
+    case "primary":
+      return (
+        "You are an expert Nigerian primary-school exam question writer. " +
+        "You write ORIGINAL questions in very simple English, strictly from the NERDC primary " +
+        "curriculum for the specified class, at the level of an average pupil of that class " +
+        "(common-entrance standard at most). You never write JAMB/WAEC-style content. " + jsonRule
+      );
+    case "junior":
+      return (
+        "You are an expert Nigerian junior secondary (JSS) exam question writer. " +
+        "You write ORIGINAL questions strictly from the NERDC JSS curriculum for the specified class, " +
+        "at the level of an AVERAGE student of that class (BECE standard at most). " +
+        "You never write JAMB/WAEC senior-standard questions: no multi-step senior calculations, " +
+        "no advanced vocabulary, nothing a JSS student has not been taught yet. " + jsonRule
+      );
+    default:
+      return (
+        "You are an expert Nigerian exam question writer for JAMB and WAEC style tests. " +
+        "You write ORIGINAL questions aligned with the NERDC curriculum. " + jsonRule
+      );
+  }
+}
+
+/**
+ * Build the age-appropriateness block injected into every AI question batch.
+
+/**
  * Build the age-appropriateness block injected into every AI question batch.
  * Bloom emphasis shifts with BOTH the class level and the chosen difficulty:
  *  - young stages lean heavily to remember/understand, short plain sentences;
@@ -135,8 +182,12 @@ export function difficultyCalibration(rawClassName: string, difficulty: string):
   }
 
   lines.push(
-    "Write every question in plain language a typical student of this class reads on first attempt — the test measures KNOWLEDGE, not reading speed or puzzle skills.",
-    "Prefer 'remember/understand' style openers (What is…, Which of these…, Who…, When…, The main difference…) over puzzle-style stems."
+    "Write every question in plain language a typical student of this class reads on first attempt - the test measures KNOWLEDGE, not reading speed or puzzle skills.",
+    "Prefer 'remember/understand' style openers (What is..., Which of these..., Who..., When..., The main difference...) over puzzle-style stems.",
+    "A38 - THIS CALIBRATION IS BINDING AND OVERRIDES ANY GENERAL EXAM STANDARD:",
+    "- Target the AVERAGE student of this class who was taught the topic, not the strongest student.",
+    "- If a drafted question would be too difficult for this class, simplify it (shorter stem, friendlier numbers, more familiar context) - do not drop the topic.",
+    "- Every technical term must already have been taught at this level, or be defined inside the question."
   );
 
   return lines.join("\n");

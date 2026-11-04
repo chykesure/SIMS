@@ -101,6 +101,68 @@ const VALID_PAGES = new Set<string>([
   "attendance", "cbt", "student-cbt", "teacher-cbt", "student-attendance",
 ]);
 
+// A38 - session persistence: the school's network drops often and the browser
+// reloads the tab; without this every reload threw the user back to the login
+// page and then the dashboard, abandoning whatever page they were on (e.g. the
+// admin Score Entry flow). The signed-in user + tenant now survive reloads and
+// tab restarts; the page itself comes back from the ?p= URL as before.
+const SESSION_KEY = "chyksys.session.v1";
+
+interface StoredSession {
+  user: User | null;
+  tenant: Tenant | null;
+  isAuthenticated: boolean;
+  isSuperAdmin: boolean;
+  savedDevUser: User | null;
+  isImpersonating: boolean;
+  impersonatedTenantName: string | null;
+}
+
+function readStoredSession(): Partial<StoredSession> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(SESSION_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as StoredSession;
+    if (!parsed || typeof parsed !== "object") return {};
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+interface PersistableState {
+  user: User | null;
+  tenant: Tenant | null;
+  isAuthenticated: boolean;
+  isSuperAdmin: boolean;
+  savedDevUser: User | null;
+  isImpersonating: boolean;
+  impersonatedTenantName: string | null;
+}
+
+function writeStoredSession(state: PersistableState) {
+  if (typeof window === "undefined") return;
+  try {
+    if (!state.isAuthenticated || !state.user) {
+      window.localStorage.removeItem(SESSION_KEY);
+      return;
+    }
+    const snapshot: StoredSession = {
+      user: state.user,
+      tenant: state.tenant,
+      isAuthenticated: state.isAuthenticated,
+      isSuperAdmin: state.isSuperAdmin,
+      savedDevUser: state.savedDevUser,
+      isImpersonating: state.isImpersonating,
+      impersonatedTenantName: state.impersonatedTenantName,
+    };
+    window.localStorage.setItem(SESSION_KEY, JSON.stringify(snapshot));
+  } catch {
+    // private mode / storage full - the session simply will not survive a reload
+  }
+}
+
 interface User {
   id: string;
   email: string;
@@ -162,6 +224,7 @@ interface AppState {
   registrationData: RegistrationData | null;
 
   navigate: (page: PageView) => void;
+  hydrateSession: () => void;
   login: (user: User) => void;
   logout: () => void;
   setTenant: (tenant: Tenant) => void;
@@ -189,7 +252,7 @@ function getPageFromUrl(): PageView {
   return "login";
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   currentPage: getPageFromUrl(),
   isAuthenticated: false,
   isSuperAdmin: false,
@@ -214,6 +277,40 @@ export const useAppStore = create<AppState>((set) => ({
     set({ currentPage: page });
   },
 
+  // A38 - restores the persisted session AFTER mount (called from an effect in
+  // app/page.tsx). Restoring at module scope broke SSR hydration. When the URL
+  // has no ?p= page (or points at login), the portal's default page is used so
+  // a reload never dumps a signed-in user on the login screen.
+  hydrateSession: () => {
+    const s = readStoredSession();
+    if (!s.isAuthenticated || !s.user) return;
+
+    const patch = {
+      isAuthenticated: true,
+      isSuperAdmin: s.isSuperAdmin ?? false,
+      isImpersonating: s.isImpersonating ?? false,
+      impersonatedTenantName: s.impersonatedTenantName ?? null,
+      user: s.user ?? null,
+      savedDevUser: s.savedDevUser ?? null,
+      tenant: s.tenant ?? null,
+    } as Partial<AppState>;
+
+    const page = getPageFromUrl();
+    if (page === "login") {
+      const roleLower = (s.user.role || "").toLowerCase();
+      const target = roleLower === "superadmin"
+        ? "dev-dashboard"
+        : roleLower === "student"
+          ? "student-dashboard"
+          : "dashboard";
+      window.history.replaceState({}, "", `${window.location.pathname}?p=${target}`);
+      patch.currentPage = target as PageView;
+    }
+
+    set(patch as AppState);
+    writeStoredSession(get());
+  },
+
   login: (user) => {
     const roleLower = (user.role || "").toLowerCase();
     const targetPage = roleLower === "superadmin"
@@ -229,6 +326,7 @@ export const useAppStore = create<AppState>((set) => ({
       isAuthenticated: true,
       currentPage: targetPage,
     });
+    writeStoredSession(get());
   },
 
   logout: () => {
@@ -248,15 +346,20 @@ export const useAppStore = create<AppState>((set) => ({
       selectedSchoolId: null,
       registrationData: null,
     });
+    writeStoredSession(get());
   },
 
-  setTenant: (tenant) => set({ tenant }),
+  setTenant: (tenant) => {
+    set({ tenant });
+    writeStoredSession(get());
+  },
 
   setSuperAdmin: (value) => {
     const targetPage = value ? "dev-dashboard" : "dashboard";
     const url = `${window.location.pathname}?p=${targetPage}`;
     window.history.pushState({}, "", url);
     set({ isSuperAdmin: value, currentPage: targetPage });
+    writeStoredSession(get());
   },
 
   toggleSidebar: () => set((state) => ({ sidebarOpen: !state.sidebarOpen })),
@@ -289,6 +392,7 @@ export const useAppStore = create<AppState>((set) => ({
       currentPage: "dashboard",
       selectedSession: sessionId || null,
     }));
+    writeStoredSession(get());
   },
 
   stopImpersonation: () => {
@@ -304,6 +408,7 @@ export const useAppStore = create<AppState>((set) => ({
       currentPage: "dev-dashboard",
       selectedSession: null,
     }));
+    writeStoredSession(get());
   },
 
   hydrateFromUrl: () => {

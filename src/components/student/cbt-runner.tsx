@@ -505,18 +505,16 @@ export function CbtRunner({
             <button
               type="button"
               onClick={() => setSectionView("objectives")}
-              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                sectionView === "objectives" ? "bg-white text-indigo-700 shadow-sm ring-1 ring-indigo-200" : "text-muted-foreground hover:text-foreground"
-              }`}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${sectionView === "objectives" ? "bg-white text-indigo-700 shadow-sm ring-1 ring-indigo-200" : "text-muted-foreground hover:text-foreground"
+                }`}
             >
               <Keyboard className="size-3.5" /> Section A - Objectives ({objectiveItems.length})
             </button>
             <button
               type="button"
               onClick={() => setSectionView("theory")}
-              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                sectionView === "theory" ? "bg-white text-violet-700 shadow-sm ring-1 ring-violet-200" : "text-muted-foreground hover:text-foreground"
-              }`}
+              className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${sectionView === "theory" ? "bg-white text-violet-700 shadow-sm ring-1 ring-violet-200" : "text-muted-foreground hover:text-foreground"
+                }`}
             >
               <FileText className="size-3.5" /> Section B - Theory ({theoryItems.length})
             </button>
@@ -551,9 +549,9 @@ export function CbtRunner({
                       {exam?.description?.trim()
                         ? exam.description
                         : "1. Write your name, class and the exam title on the answer sheet given to you.\n"
-                          + "2. Read each question carefully before writing your answer.\n"
-                          + "3. Write your answers in ink on the answer sheet - do NOT type them into the system.\n"
-                          + "4. The marks for each question (or part) are shown in brackets."}
+                        + "2. Read each question carefully before writing your answer.\n"
+                        + "3. Write your answers in ink on the answer sheet - do NOT type them into the system.\n"
+                        + "4. The marks for each question (or part) are shown in brackets."}
                     </p>
                   </div>
 
@@ -613,141 +611,140 @@ export function CbtRunner({
           </>
         ) : (
           <>
-        {/* Question */}
-        {item && (
-          <Card className="border shadow-sm">
-            <CardContent className="space-y-4 p-5">
-              <div className="flex items-center justify-between">
-                <Badge variant="outline">
-                  {onPaper ? `Section A | Question ${current + 1} of ${list.length}` : `Question ${current + 1} of ${list.length}`}
-                </Badge>
-                <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                  {savingMap[item.id] === "saving" ? (
-                    <><CloudUpload className="size-3.5 animate-pulse" /> saving...</>
-                  ) : savingMap[item.id] === "saved" || answers[item.id] !== undefined ? (
-                    <><Check className="size-3.5 text-emerald-500" /> saved</>
-                  ) : (
-                    "not answered"
-                  )}
-                  {" | "}{item.marks} mark{item.marks > 1 ? "s" : ""}
-                </span>
-              </div>
-
-              <p className="text-base font-medium leading-relaxed">{item.text}</p>
-
-              {item.image && (
-                <div className="flex justify-center rounded-lg border bg-white p-2">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={item.image} alt="Question diagram" className="max-h-64 max-w-full rounded object-contain" />
-                </div>
-              )}
-
-              {isTheoryItem ? (
-                <div className="space-y-2">
-                  <Textarea
-                    value={textAnswers[item.id] || ""}
-                    onChange={(e) => typeTheoryAnswer(item.id, e.target.value)}
-                    placeholder="Type your answer here..."
-                    className="min-h-[180px] text-sm leading-relaxed"
-                    disabled={phase !== "taking"}
-                  />
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>Theory question - your teacher will grade this part manually.</span>
-                    <span>{(textAnswers[item.id] || "").trim().split(/\s+/).filter(Boolean).length} words</span>
+            {/* Question */}
+            {item && (
+              <Card className="border shadow-sm">
+                <CardContent className="space-y-4 p-5">
+                  <div className="flex items-center justify-between">
+                    <Badge variant="outline">
+                      {onPaper ? `Section A | Question ${current + 1} of ${list.length}` : `Question ${current + 1} of ${list.length}`}
+                    </Badge>
+                    <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                      {savingMap[item.id] === "saving" ? (
+                        <><CloudUpload className="size-3.5 animate-pulse" /> saving...</>
+                      ) : savingMap[item.id] === "saved" || answers[item.id] !== undefined ? (
+                        <><Check className="size-3.5 text-emerald-500" /> saved</>
+                      ) : (
+                        "not answered"
+                      )}
+                      {" | "}{item.marks} mark{item.marks > 1 ? "s" : ""}
+                    </span>
                   </div>
-                </div>
-              ) : (
-                <RadioGroup
-                  value={answers[item.id] !== undefined ? String(answers[item.id]) : undefined}
-                  onValueChange={(v) => pickAnswer(item.id, Number(v))}
-                  className="gap-2.5"
-                >
-                  {item.options.map((opt, i) => (
-                    <Label
-                      key={i}
-                      className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 text-sm font-normal transition-colors ${
-                        answers[item.id] === i
-                          ? "border-indigo-300 bg-indigo-50 ring-1 ring-indigo-200"
-                          : "hover:bg-muted/60"
-                      }`}
+
+                  <p className="text-base font-medium leading-relaxed">{item.text}</p>
+
+                  {item.image && (
+                    <div className="flex justify-center rounded-lg border bg-white p-2">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={item.image} alt="Question diagram" className="max-h-64 max-w-full rounded object-contain" />
+                    </div>
+                  )}
+
+                  {isTheoryItem ? (
+                    <div className="space-y-2">
+                      <Textarea
+                        value={textAnswers[item.id] || ""}
+                        onChange={(e) => typeTheoryAnswer(item.id, e.target.value)}
+                        placeholder="Type your answer here..."
+                        className="min-h-[180px] text-sm leading-relaxed"
+                        disabled={phase !== "taking"}
+                      />
+                      <div className="flex items-center justify-between text-xs text-muted-foreground">
+                        <span>Theory question - your teacher will grade this part manually.</span>
+                        <span>{(textAnswers[item.id] || "").trim().split(/\s+/).filter(Boolean).length} words</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <RadioGroup
+                      key={item.id} // A38 - remount per question so no internal selection state carries over
+                      value={answers[item.id] !== undefined ? String(answers[item.id]) : ""} // A38 - "" (controlled empty) instead of undefined (which made Radix uncontrolled and leaked the previous question's tick)
+                      onValueChange={(v) => pickAnswer(item.id, Number(v))}
+                      className="gap-2.5"
                     >
-                      <RadioGroupItem value={String(i)} className="mt-0.5" />
-                      <span>
-                        <span className="mr-1.5 font-semibold">{String.fromCharCode(65 + i)}.</span>
-                        {opt}
-                      </span>
-                    </Label>
-                  ))}
-                </RadioGroup>
-              )}
+                      {item.options.map((opt, i) => (
+                        <Label
+                          key={i}
+                          className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 text-sm font-normal transition-colors ${answers[item.id] === i
+                              ? "border-indigo-300 bg-indigo-50 ring-1 ring-indigo-200"
+                              : "hover:bg-muted/60"
+                            }`}
+                        >
+                          <RadioGroupItem value={String(i)} className="mt-0.5" />
+                          <span>
+                            <span className="mr-1.5 font-semibold">{String.fromCharCode(65 + i)}.</span>
+                            {opt}
+                          </span>
+                        </Label>
+                      ))}
+                    </RadioGroup>
+                  )}
 
-              <div className="flex items-center justify-between pt-2">
-                <Button variant="outline" onClick={() => setCurrent((c) => Math.max(0, c - 1))} disabled={current === 0}>
-                  <ArrowLeft className="size-4" /> Previous
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => setCurrent((c) => Math.min(list.length - 1, c + 1))}
-                  disabled={current === list.length - 1}
-                >
-                  Next <ArrowRight className="size-4" />
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        )}
+                  <div className="flex items-center justify-between pt-2">
+                    <Button variant="outline" onClick={() => setCurrent((c) => Math.max(0, c - 1))} disabled={current === 0}>
+                      <ArrowLeft className="size-4" /> Previous
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={() => setCurrent((c) => Math.min(list.length - 1, c + 1))}
+                      disabled={current === list.length - 1}
+                    >
+                      Next <ArrowRight className="size-4" />
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
 
-        {onPaper && !item && objectiveItems.length === 0 && (
-          <Card className="border shadow-sm">
-            <CardContent className="flex flex-col items-center gap-2 py-12 text-center">
-              <FileText className="size-8 text-muted-foreground/40" />
-              <p className="text-sm font-medium">No objectives in this exam</p>
-              <p className="max-w-sm text-xs text-muted-foreground">
-                This exam is all theory - open Section B above, read the questions and write your answers on the answer sheet.
-              </p>
-            </CardContent>
-          </Card>
-        )}
+            {onPaper && !item && objectiveItems.length === 0 && (
+              <Card className="border shadow-sm">
+                <CardContent className="flex flex-col items-center gap-2 py-12 text-center">
+                  <FileText className="size-8 text-muted-foreground/40" />
+                  <p className="text-sm font-medium">No objectives in this exam</p>
+                  <p className="max-w-sm text-xs text-muted-foreground">
+                    This exam is all theory - open Section B above, read the questions and write your answers on the answer sheet.
+                  </p>
+                </CardContent>
+              </Card>
+            )}
 
-        {/* Palette */}
-        <Card className="order-first border shadow-sm lg:order-none">
-          <CardContent className="p-4">
-            <p className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
-              <ListChecks className="size-3.5" /> {onPaper ? "Section A palette" : "Question palette"}
-            </p>
-            <div className="grid grid-cols-8 gap-1.5 lg:grid-cols-5">
-              {list.map((p, i) => {
-                const isTheoryQ = (p.type || "").toUpperCase() === "THEORY";
-                const answered = isTheoryQ ? theoryAnswered(p.id) : answers[p.id] !== undefined && answers[p.id] >= 0;
-                return (
-                  <button
-                    key={p.id}
-                    onClick={() => setCurrent(i)}
-                    className={`flex size-8 items-center justify-center rounded-md text-xs font-semibold transition-colors ${
-                      i === current
-                        ? "bg-indigo-600 text-white ring-2 ring-indigo-300"
-                        : answered
-                          ? isTheoryQ
-                            ? "bg-violet-100 text-violet-700"
-                            : "bg-emerald-100 text-emerald-700"
-                          : "bg-muted text-muted-foreground hover:bg-muted/70"
-                    }`}
-                    title={isTheoryQ ? "Theory question (typed answer)" : "Objective question"}
-                  >
-                    {i + 1}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="mt-3 space-y-1 border-t pt-3 text-[11px] text-muted-foreground">
-              <p><span className="mr-1.5 inline-block size-2 rounded-full bg-emerald-400 align-middle" />objective answered</p>
-              {!onPaper && (
-                <p><span className="mr-1.5 inline-block size-2 rounded-full bg-violet-400 align-middle" />theory answered (typed)</p>
-              )}
-              <p><span className="mr-1.5 inline-block size-2 rounded-full bg-muted-foreground/40 align-middle" />not answered</p>
-            </div>
-          </CardContent>
-        </Card>
+            {/* Palette */}
+            <Card className="order-first border shadow-sm lg:order-none">
+              <CardContent className="p-4">
+                <p className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                  <ListChecks className="size-3.5" /> {onPaper ? "Section A palette" : "Question palette"}
+                </p>
+                <div className="grid grid-cols-8 gap-1.5 lg:grid-cols-5">
+                  {list.map((p, i) => {
+                    const isTheoryQ = (p.type || "").toUpperCase() === "THEORY";
+                    const answered = isTheoryQ ? theoryAnswered(p.id) : answers[p.id] !== undefined && answers[p.id] >= 0;
+                    return (
+                      <button
+                        key={p.id}
+                        onClick={() => setCurrent(i)}
+                        className={`flex size-8 items-center justify-center rounded-md text-xs font-semibold transition-colors ${i === current
+                            ? "bg-indigo-600 text-white ring-2 ring-indigo-300"
+                            : answered
+                              ? isTheoryQ
+                                ? "bg-violet-100 text-violet-700"
+                                : "bg-emerald-100 text-emerald-700"
+                              : "bg-muted text-muted-foreground hover:bg-muted/70"
+                          }`}
+                        title={isTheoryQ ? "Theory question (typed answer)" : "Objective question"}
+                      >
+                        {i + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="mt-3 space-y-1 border-t pt-3 text-[11px] text-muted-foreground">
+                  <p><span className="mr-1.5 inline-block size-2 rounded-full bg-emerald-400 align-middle" />objective answered</p>
+                  {!onPaper && (
+                    <p><span className="mr-1.5 inline-block size-2 rounded-full bg-violet-400 align-middle" />theory answered (typed)</p>
+                  )}
+                  <p><span className="mr-1.5 inline-block size-2 rounded-full bg-muted-foreground/40 align-middle" />not answered</p>
+                </div>
+              </CardContent>
+            </Card>
           </>
         )}
       </div>

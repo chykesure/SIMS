@@ -134,6 +134,15 @@ export async function POST(
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Unknown error occurred";
+    // A38 - the database pool saturating (Supabase EMAXCONNSESSION) used to leak
+    // the raw Prisma error to students. Show a calm retry message instead; the
+    // structural fix is the production DATABASE_URL transaction-pooler switch.
+    if (/EMAXCONNSESSION|max clients|pool_size|Too many connections|P20\d\d/i.test(message)) {
+      return NextResponse.json(
+        { success: false, message: "The exam server is busy right now. Please wait a few seconds and tap Start again." },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ success: false, message: `Failed to start exam: ${message}` }, { status: 500 });
   }
 }
