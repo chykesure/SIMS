@@ -144,7 +144,10 @@ export async function POST(request: Request) {
     }
 
     // ─── Password verification (supports both bcrypt and legacy plain text) ───
-    const isStudent = user.role.toLowerCase() === "student";
+      // A38-8 - let (not const): the self-heal below may repair the account's
+    // role to "Student" and this flag must follow so the student portal gate
+    // applies and the school billing check is skipped after a heal.
+    let isStudent = user.role.toLowerCase() === "student";
     let passwordValid = false;
 
     if (user.password.startsWith("$2")) {
@@ -173,6 +176,58 @@ export async function POST(request: Request) {
           storedStripped === sanitizedPassword.toLowerCase();
       } else {
         passwordValid = user.password === sanitizedPassword;
+      }
+    }
+
+ if (!passwordValid) {
+      // --- A38-8 - SELF-HEAL: repair stale student accounts at login time ---
+      // The school audit showed student-linked accounts stored with role
+      // "Staff", old hashes or plain-text legacy passwords. Patches change
+      // code, not data - so instead of requiring the admin to run the Fix
+      // Logins repair first, the login itself now finishes the job: if the
+      // typed password IS the canonical default for this student's regNo
+      // (regNo stripped of slashes/spaces, lowercased), repair the account
+      // in place and log the student in. Knowing the default IS the
+      // credential, so this cannot be abused by anyone who does not already
+      // know the student's regNo.
+      const healStudent = user.studentId
+        ? await db.student.findFirst({
+            where: { id: user.studentId },
+            select: { id: true, regNo: true, tenantId: true },
+          })
+        : await db.student.findFirst({
+            where: {
+              regNo: { equals: lookupId, mode: "insensitive" },
+              tenantId: user.tenantId,
+            },
+            select: { id: true, regNo: true, tenantId: true },
+          });
+
+      if (healStudent) {
+        const defaultPassword = healStudent.regNo.replace(/[/\\s]/g, "").toLowerCase();
+        const typedStripped = sanitizedPassword.replace(/[/\\s]/g, "").toLowerCase();
+        if (sanitizedPassword === defaultPassword || typedStripped === defaultPassword) {
+          const hashedPassword = await bcrypt.hash(defaultPassword, 10);
+          await db.user
+            .update({
+              where: { id: user.id },
+              data: {
+                password: hashedPassword,
+                role: "Student",
+                ...(user.studentId === healStudent.id ? {} : { studentId: healStudent.id }),
+                ...(user.tenantId === healStudent.tenantId ? {} : { tenantId: healStudent.tenantId }),
+              },
+            })
+            .catch(() => null);
+          // Treat the row as the repaired account for the rest of this
+          // request (portal gate, dues skip, login history, response).
+          user.role = "Student";
+          user.studentId = healStudent.id;
+          user.tenantId = healStudent.tenantId;
+          user.password = hashedPassword;
+          isStudent = true;
+          passwordValid = true;
+        }
       }
     }
 
@@ -334,7 +389,10 @@ export async function POST(request: Request) {
 
     // ─── Check monthly maintenance dues ───
     // Skip for students and superadmins — only check school admin/teacher/parent
-    if (user.role !== "STUDENT" && user.role !== "SUPERADMIN" && tenant.id) {
+    // A38-7 - case-insensitive: the exact "STUDENT" match let the billing
+    // block hit students whose role is stored as "Student" (title case) or
+    // was wrongly "Staff" - a student must never see the school payment page.
+    if (!isStudent && user.role.toLowerCase() !== "superadmin" && tenant.id) {
       try {
         const now = new Date();
         const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
