@@ -42,22 +42,29 @@ export async function POST(request: Request) {
       );
     }
 
-    // Find user by email (also support regNo for student login)
+    // --- A38-5 - students often type the regNo in lowercase or with an
+    // accidental extra space (phone keyboards). Normalize once, use it for
+    // every lookup below.
+    const lookupId = sanitizedEmail.replace(/\s+/g, "");
+
+    // Find user by email (also support regNo for student login).
+    // A38-5 - case-insensitive so "tvc/2026/2027/0060" matches a stored
+    // "TVC/2026/2027/0060" instead of failing with 401 USER_NOT_FOUND.
     let user = await db.user.findFirst({
-      where: { email: sanitizedEmail },
+      where: { email: { equals: lookupId, mode: "insensitive" } },
     });
 
     // If not found by email, try looking up a student by regNo and match their user
     if (!user) {
       const tenantId = request.headers.get("x-tenant-id");
 
-      // Try to find student by regNo
+      // Try to find student by regNo (A38-5 - case-insensitive + normalized)
       const student = tenantId
         ? await db.student.findFirst({
-          where: { regNo: sanitizedEmail, tenantId },
+          where: { regNo: { equals: lookupId, mode: "insensitive" }, tenantId },
         })
         : await db.student.findFirst({
-          where: { regNo: sanitizedEmail },
+          where: { regNo: { equals: lookupId, mode: "insensitive" } },
         });
 
       if (student) {
@@ -75,21 +82,36 @@ export async function POST(request: Request) {
         } else {
           // AUTO-CREATE: If student exists but no User account, create one
           const defaultPassword = student.regNo.replace(/[/\\s]/g, "").toLowerCase();
+          const strippedAttempt = sanitizedPassword.replace(/[/\\s]/g, "").toLowerCase();
 
-          // Only auto-create if the password matches the default
-          if (sanitizedPassword === defaultPassword) {
+          // A38-4 - accept either the bare default password ("tvc202620270060")
+          // or the full regNo typed as the password ("TVC/2026/2027/0060" strips
+          // down to the same string).
+          if (sanitizedPassword === defaultPassword || strippedAttempt === defaultPassword) {
             const hashedPassword = await bcrypt.hash(defaultPassword, 10);
-            user = await db.user.create({
-              data: {
-                email: sanitizedEmail,
-                username: student.fullname || `Student-${student.regNo}`,
-                password: hashedPassword,
-                role: "Student",
-                studentId: student.id,
-                tenantId: student.tenantId,
-                imageUrl: student.imageUrl || undefined,
-              },
-            });
+            try {
+              user = await db.user.create({
+                data: {
+                  // A38-5 - store the student's canonical regNo as the login
+                  // email, not whatever case the student happened to type.
+                  email: student.regNo,
+                  username: student.fullname || `Student-${student.regNo}`,
+                  password: hashedPassword,
+                  role: "Student",
+                  studentId: student.id,
+                  tenantId: student.tenantId,
+                  imageUrl: student.imageUrl || undefined,
+                },
+              });
+            } catch {
+              // A38-4 - a User row may already own this regNo email inside the
+              // same school (created outside the student flow, e.g. manually
+              // from the Users page). Adopt it instead of crashing the whole
+              // login with a 500 "Server Error".
+              user = await db.user.findFirst({
+                where: { email: { equals: student.regNo, mode: "insensitive" }, tenantId: student.tenantId },
+              });
+            }
           } else {
             // Student exists, User doesn't exist yet — wrong password
             await loginSecurity.onFailed("User not found (no account)");
@@ -139,9 +161,16 @@ export async function POST(request: Request) {
       // Legacy plain text
       if (isStudent) {
         const strippedForm = sanitizedPassword.replace(/[/\\s]/g, "").toLowerCase();
+        // A38-4 - some older accounts (CSV import / fix-users) stored the FULL
+        // regNo as a plain-text password, slashes included, while the Add
+        // Student flow stores the stripped form. Strip the stored value too so
+        // either style matches.
+        const storedStripped = user.password.replace(/[/\\s]/g, "").toLowerCase();
         passwordValid =
           user.password.toLowerCase() === sanitizedPassword.toLowerCase() ||
-          user.password.toLowerCase() === strippedForm;
+          user.password.toLowerCase() === strippedForm ||
+          storedStripped === strippedForm ||
+          storedStripped === sanitizedPassword.toLowerCase();
       } else {
         passwordValid = user.password === sanitizedPassword;
       }

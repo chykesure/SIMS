@@ -790,12 +790,20 @@ export default function LoginPage() {
           return;
         }
 
-        // Fallback for unrecognised errors — use HTTP status to give a clue
+        // Fallback for unrecognised errors - use HTTP status to give a clue.
+        // A38-6 - pass the REAL server code through (USER_NOT_FOUND,
+        // NO_USER_ACCOUNT, INVALID_PASSWORD, RATE_LIMITED, PORTAL_ACCESS_
+        // DISABLED...) plus any lockout window, so the on-screen status box
+        // names the exact failure instead of everything reading SERVER_ERROR.
         setIsLoading(false);
         if (res.status >= 500) {
           setStatusError({ code: "SERVER_ERROR", message: "The server encountered an error. Please try again in a few moments." });
         } else {
-          setStatusError({ code: "SERVER_ERROR", message });
+          setStatusError({
+            code: code || "SERVER_ERROR",
+            message,
+            lockoutMinutes: (data.lockoutMinutes as number) || undefined,
+          });
         }
         return;
       }

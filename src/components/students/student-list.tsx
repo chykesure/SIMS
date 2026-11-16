@@ -106,6 +106,7 @@ interface Student {
   imageUrl: string;
   resultAccess: string;
   portalAccess?: string; // A30-B2 - "allowed" | "blocked"
+  status?: string; // A38-3 - active | graduated | transferred | withdrawn
 }
 
 interface ClassItem {
@@ -230,6 +231,10 @@ export default function StudentListView() {
   const [classFilter, setClassFilter] = useState("all");
   const [genderFilter, setGenderFilter] = useState<"all" | "Male" | "Female">("all");
   const [deptFilter, setDeptFilter] = useState("all");
+  // A38-3 - enrollment status tab: Active by default; graduates live in
+  // their own tab so class rosters stay clean without losing history.
+  const [statusFilter, setStatusFilter] = useState<"active" | "graduated" | "all">("active");
+  const [bulkStatusBusy, setBulkStatusBusy] = useState(false);
 
   // Fix logins state
   const [fixingLogins, setFixingLogins] = useState(false);
@@ -383,8 +388,21 @@ export default function StudentListView() {
       result = result.filter((s) => (s.department || "").toLowerCase() === deptFilter.toLowerCase());
     }
 
+    // A38-3 - status filter (rows fetched before the db push have no status
+    // field yet; treat them as active so nothing disappears)
+    if (statusFilter !== "all") {
+      result = result.filter((s) => (s.status || "active") === statusFilter);
+    }
+
     return result;
-  }, [students, search, genderFilter, deptFilter]);
+  }, [students, search, genderFilter, deptFilter, statusFilter]);
+
+  // A38-3 - counts for the status tabs
+  const statusCounts = useMemo(() => {
+    const active = students.filter((s) => (s.status || "active") === "active").length;
+    const graduated = students.filter((s) => s.status === "graduated").length;
+    return { active, graduated, all: students.length };
+  }, [students]);
 
   // Stats computed from filtered students
   const stats = useMemo(() => {
@@ -458,27 +476,36 @@ export default function StudentListView() {
     setClassFilter("all");
     setGenderFilter("all");
     setDeptFilter("all");
+    setStatusFilter("active");
   }
 
   const handleFixLogins = async () => {
+    // A38-6 - the repair now also RESETS off-rule passwords, so warn first.
+    const ok = window.confirm(
+      "Repair ALL student logins now?\n\n" +
+      "- Creates missing login accounts\n" +
+      "- Resets every student password that does not follow the default rule\n\n" +
+      "Default rule: registration number without slashes, lowercase\n" +
+      "(e.g. TVC/2026/2027/0060 -> tvc202620270060)\n\n" +
+      "Any student who set a personal password will go back to the default.\n\n" +
+      "Continue?"
+    );
+    if (!ok) return;
     setFixingLogins(true);
     try {
       const res = await fetch("/api/students/fix-users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
 
-      if (data.success) {
-        if (data.created > 0) {
-          toast.success(
-            `Created ${data.created} login accounts. Students can now log in with their registration number (lowercase) as password.`
-          );
-        } else {
-          toast.info("All students already have login accounts.");
-        }
+      if (res.ok && data?.success) {
+        toast.success(
+          data.message ||
+          `Created ${data.created} login account(s). Students log in with their regNo without slashes (lowercase) as password.`
+        );
       } else {
-        toast.error(data.message || "Failed to fix logins");
+        toast.error(data?.message || "Failed to fix logins");
       }
     } catch {
       toast.error("Failed to fix logins. Please try again.");
@@ -486,6 +513,62 @@ export default function StudentListView() {
       setFixingLogins(false);
     }
   };
+
+  // A38-3 - set enrollment status for one student (graduate / re-enroll)
+  async function handleSetStatus(student: Student, status: string) {
+    try {
+      const res = await fetch("/api/students", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: student.id, status }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok) {
+        toast.success(
+          status === "graduated"
+            ? `${student.fullname} graduated. Results remain safe and printable.`
+            : `${student.fullname} is now active again.`
+        );
+        fetchStudents();
+      } else {
+        toast.error(data?.message || "Failed to update student status");
+      }
+    } catch {
+      toast.error("Network error while updating student");
+    }
+  }
+
+  // A38-3 - graduate every student currently matching the filters
+  async function handleBulkGraduate() {
+    const targets = filteredStudents.filter((s) => (s.status || "active") === "active");
+    if (targets.length === 0) return;
+    const ok = window.confirm(
+      `Mark ${targets.length} student(s) as GRADUATED?\n\n` +
+      "They will stop counting toward your plan limit and will no longer appear in class lists, score entry or attendance.\n\n" +
+      "All their results stay safe and printable, and their portal logins keep working.\n\n" +
+      "Continue?"
+    );
+    if (!ok) return;
+    setBulkStatusBusy(true);
+    try {
+      const res = await fetch("/api/students/bulk-status", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: targets.map((s) => s.id), status: "graduated" }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        toast.success(data.message || `${targets.length} student(s) graduated`);
+        fetchStudents();
+      } else {
+        toast.error(data?.message || "Failed to graduate students");
+      }
+    } catch {
+      toast.error("Network error while graduating students");
+    } finally {
+      setBulkStatusBusy(false);
+    }
+  }
 
   // Open edit dialog
   function openEdit(student: Student) {
@@ -997,6 +1080,48 @@ export default function StudentListView() {
             ))}
           </div>
 
+          {/* A38-3 - Enrollment status tabs (Active by default; graduates get
+              their own tab so class rosters stay clean but history remains) */}
+          <div className="flex items-center rounded-lg border bg-muted/50 p-0.5 shrink-0">
+            {([
+              { v: "active", label: `Active (${statusCounts.active})` },
+              { v: "graduated", label: `Graduated (${statusCounts.graduated})` },
+              { v: "all", label: `All (${statusCounts.all})` },
+            ] as const).map((s) => (
+              <button
+                key={s.v}
+                type="button"
+                onClick={() => setStatusFilter(s.v)}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${statusFilter === s.v
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+                  }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+
+          {/* A38-3 - Graduate the whole filtered set (end-of-session flow) */}
+          {statusFilter === "active" && filteredStudents.length > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={bulkStatusBusy}
+              onClick={handleBulkGraduate}
+              className="gap-2 shrink-0 border-emerald-500 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+            >
+              {bulkStatusBusy ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <GraduationCap className="size-4" />
+              )}
+              <span className="hidden sm:inline">
+                Graduate{bulkStatusBusy ? "ting..." : ` (${filteredStudents.length})`}
+              </span>
+            </Button>
+          )}
+
           {/* Department Filter */}
           <Select value={deptFilter} onValueChange={setDeptFilter}>
             <SelectTrigger className="w-full sm:w-40 shrink-0">
@@ -1144,7 +1269,7 @@ export default function StudentListView() {
       )}
 
       {/* Desktop Table */}
-            {/* Desktop Table */}
+      {/* Desktop Table */}
       {!loading && filteredStudents.length > 0 && (
         <>
           {/* Desktop: Table view */}
@@ -1196,7 +1321,14 @@ export default function StudentListView() {
                       </TableCell>
                       <TableCell>{student.gender || "-"}</TableCell>
                       <TableCell>
-                        <Badge variant="outline">{student.class}</Badge>
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant="outline">{student.class}</Badge>
+                          {(student.status || "active") !== "active" && (
+                            <Badge className="border-amber-200 bg-amber-100 text-[10px] capitalize text-amber-800">
+                              {student.status}
+                            </Badge>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell>
                         {student.department ? (
@@ -1211,13 +1343,12 @@ export default function StudentListView() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            className={`size-8 ${
-                              student.resultAccess === "blocked"
-                                ? "text-red-600"
-                                : student.resultAccess === "allowed"
-                                  ? "text-emerald-600"
-                                  : ""
-                            }`}
+                            className={`size-8 ${student.resultAccess === "blocked"
+                              ? "text-red-600"
+                              : student.resultAccess === "allowed"
+                                ? "text-emerald-600"
+                                : ""
+                              }`}
                             title="Results access"
                             onClick={() => {
                               setAccessTarget(student);
@@ -1247,47 +1378,56 @@ export default function StudentListView() {
                           >
                             <Pencil className="size-4" />
                           </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className={`size-8 ${(student.status || "active") === "active" ? "text-emerald-600" : "text-amber-600"}`}
+                            title={(student.status || "active") === "active" ? "Mark as Graduated - frees plan space, results stay printable" : "Re-enroll as Active"}
+                            onClick={() => handleSetStatus(student, (student.status || "active") === "active" ? "graduated" : "active")}
+                          >
+                            <GraduationCap className="size-4" />
+                          </Button>
                           {canDeleteStudents && (
-                          <AlertDialog open={deleteOpen && deleteId === student.id} onOpenChange={(open) => {
-                            setDeleteOpen(open);
-                            if (open) setDeleteId(student.id);
-                          }}>
-                            <AlertDialogTrigger asChild>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="size-8 text-destructive hover:text-destructive"
-                                title="Delete student"
-                              >
-                                <Trash2 className="size-4" />
-                              </Button>
-                            </AlertDialogTrigger>
-                            <AlertDialogContent>
-                              <AlertDialogHeader>
-                                <AlertDialogTitle>Delete Student</AlertDialogTitle>
-                                <AlertDialogDescription>
-                                  Are you sure you want to delete{" "}
-                                  <span className="font-semibold">{student.fullname}</span>?
-                                  This action cannot be undone.
-                                </AlertDialogDescription>
-                              </AlertDialogHeader>
-                              <AlertDialogFooter>
-                                <AlertDialogCancel disabled={deleting}>
-                                  Cancel
-                                </AlertDialogCancel>
-                                <AlertDialogAction
-                                  onClick={handleDelete}
-                                  disabled={deleting}
-                                  className="bg-destructive text-white hover:bg-destructive/90"
+                            <AlertDialog open={deleteOpen && deleteId === student.id} onOpenChange={(open) => {
+                              setDeleteOpen(open);
+                              if (open) setDeleteId(student.id);
+                            }}>
+                              <AlertDialogTrigger asChild>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-8 text-destructive hover:text-destructive"
+                                  title="Delete student"
                                 >
-                                  {deleting ? (
-                                    <Loader2 className="mr-2 size-4 animate-spin" />
-                                  ) : null}
-                                  Delete
-                                </AlertDialogAction>
-                              </AlertDialogFooter>
-                            </AlertDialogContent>
-                          </AlertDialog>
+                                  <Trash2 className="size-4" />
+                                </Button>
+                              </AlertDialogTrigger>
+                              <AlertDialogContent>
+                                <AlertDialogHeader>
+                                  <AlertDialogTitle>Delete Student</AlertDialogTitle>
+                                  <AlertDialogDescription>
+                                    Are you sure you want to delete{" "}
+                                    <span className="font-semibold">{student.fullname}</span>?
+                                    This action cannot be undone.
+                                  </AlertDialogDescription>
+                                </AlertDialogHeader>
+                                <AlertDialogFooter>
+                                  <AlertDialogCancel disabled={deleting}>
+                                    Cancel
+                                  </AlertDialogCancel>
+                                  <AlertDialogAction
+                                    onClick={handleDelete}
+                                    disabled={deleting}
+                                    className="bg-destructive text-white hover:bg-destructive/90"
+                                  >
+                                    {deleting ? (
+                                      <Loader2 className="mr-2 size-4 animate-spin" />
+                                    ) : null}
+                                    Delete
+                                  </AlertDialogAction>
+                                </AlertDialogFooter>
+                              </AlertDialogContent>
+                            </AlertDialog>
                           )}
                         </div>
                       </TableCell>
@@ -1319,6 +1459,11 @@ export default function StudentListView() {
                             #{index + 1}
                           </span>
                           <Badge variant="outline">{student.class}</Badge>
+                          {(student.status || "active") !== "active" && (
+                            <Badge className="border-amber-200 bg-amber-100 text-[10px] capitalize text-amber-800">
+                              {student.status}
+                            </Badge>
+                          )}
                           {student.department && <Badge variant="secondary" className="text-[10px]">{student.department}</Badge>}
                         </div>
                         <button
@@ -1340,13 +1485,12 @@ export default function StudentListView() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className={`size-8 ${
-                          student.resultAccess === "blocked"
-                            ? "text-red-600"
-                            : student.resultAccess === "allowed"
-                              ? "text-emerald-600"
-                              : ""
-                        }`}
+                        className={`size-8 ${student.resultAccess === "blocked"
+                          ? "text-red-600"
+                          : student.resultAccess === "allowed"
+                            ? "text-emerald-600"
+                            : ""
+                          }`}
                         title="Results access"
                         onClick={() => {
                           setAccessTarget(student);
@@ -1375,46 +1519,55 @@ export default function StudentListView() {
                       >
                         <Pencil className="size-4" />
                       </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className={`size-8 ${(student.status || "active") === "active" ? "text-emerald-600" : "text-amber-600"}`}
+                        title={(student.status || "active") === "active" ? "Mark as Graduated" : "Re-enroll as Active"}
+                        onClick={() => handleSetStatus(student, (student.status || "active") === "active" ? "graduated" : "active")}
+                      >
+                        <GraduationCap className="size-4" />
+                      </Button>
                       {canDeleteStudents && (
-                      <AlertDialog open={deleteOpen && deleteId === student.id} onOpenChange={(open) => {
-                        setDeleteOpen(open);
-                        if (open) setDeleteId(student.id);
-                      }}>
-                        <AlertDialogTrigger asChild>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-8 text-destructive hover:text-destructive"
-                          >
-                            <Trash2 className="size-4" />
-                          </Button>
-                        </AlertDialogTrigger>
-                        <AlertDialogContent>
-                          <AlertDialogHeader>
-                            <AlertDialogTitle>Delete Student</AlertDialogTitle>
-                            <AlertDialogDescription>
-                              Are you sure you want to delete{" "}
-                              <span className="font-semibold">{student.fullname}</span>?
-                              This action cannot be undone.
-                            </AlertDialogDescription>
-                          </AlertDialogHeader>
-                          <AlertDialogFooter>
-                            <AlertDialogCancel disabled={deleting}>
-                              Cancel
-                            </AlertDialogCancel>
-                            <AlertDialogAction
-                              onClick={handleDelete}
-                              disabled={deleting}
-                              className="bg-destructive text-white hover:bg-destructive/90"
+                        <AlertDialog open={deleteOpen && deleteId === student.id} onOpenChange={(open) => {
+                          setDeleteOpen(open);
+                          if (open) setDeleteId(student.id);
+                        }}>
+                          <AlertDialogTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 text-destructive hover:text-destructive"
                             >
-                              {deleting ? (
-                                <Loader2 className="mr-2 size-4 animate-spin" />
-                              ) : null}
-                              Delete
-                            </AlertDialogAction>
-                          </AlertDialogFooter>
-                        </AlertDialogContent>
-                      </AlertDialog>
+                              <Trash2 className="size-4" />
+                            </Button>
+                          </AlertDialogTrigger>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>Delete Student</AlertDialogTitle>
+                              <AlertDialogDescription>
+                                Are you sure you want to delete{" "}
+                                <span className="font-semibold">{student.fullname}</span>?
+                                This action cannot be undone.
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel disabled={deleting}>
+                                Cancel
+                              </AlertDialogCancel>
+                              <AlertDialogAction
+                                onClick={handleDelete}
+                                disabled={deleting}
+                                className="bg-destructive text-white hover:bg-destructive/90"
+                              >
+                                {deleting ? (
+                                  <Loader2 className="mr-2 size-4 animate-spin" />
+                                ) : null}
+                                Delete
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
                       )}
                     </div>
                   </div>
@@ -2206,9 +2359,8 @@ export default function StudentListView() {
                 key={opt.value}
                 type="button"
                 onClick={() => setAccessValue(opt.value)}
-                className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                  accessValue === opt.value ? "border-primary bg-primary/5" : "hover:bg-muted/40"
-                }`}
+                className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${accessValue === opt.value ? "border-primary bg-primary/5" : "hover:bg-muted/40"
+                  }`}
               >
                 <p className="text-sm font-semibold">{opt.label}</p>
                 <p className="text-xs text-muted-foreground">{opt.desc}</p>
@@ -2245,9 +2397,8 @@ export default function StudentListView() {
                 key={opt.value}
                 type="button"
                 onClick={() => setPortalValue(opt.value)}
-                className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                  portalValue === opt.value ? "border-primary bg-primary/5" : "hover:bg-muted/40"
-                }`}
+                className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${portalValue === opt.value ? "border-primary bg-primary/5" : "hover:bg-muted/40"
+                  }`}
               >
                 <p className="text-sm font-semibold">{opt.label}</p>
                 <p className="text-xs text-muted-foreground">{opt.desc}</p>

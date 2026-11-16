@@ -63,7 +63,7 @@ const statCards = [
     lightBg: "bg-emerald-50",
     textColor: "text-emerald-700",
     description: "Total enrolled",
-    endpoint: "/api/students",
+    endpoint: "/api/students?status=active",
   },
   {
     key: "teachers",

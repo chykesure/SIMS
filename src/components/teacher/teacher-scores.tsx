@@ -257,7 +257,7 @@ export function TeacherScores() {
       ; (async () => {
         try {
           setLoadingStudents(true)
-          const studentParams = new URLSearchParams({ class: classTitle })
+          const studentParams = new URLSearchParams({ class: classTitle, status: 'active' })
           if (isSeniorClass(classTitle) && selectedDepartment && selectedDepartment !== 'All') {
             studentParams.set('department', selectedDepartment)
           }

@@ -191,7 +191,7 @@ export function QrTab({ classes, onSaved }: { classes: string[]; onSaved: () => 
       // resolve regNo -> student via roster lookup through scan API is not possible;
       // so resolve locally by fetching roster once and mapping regNo -> SIMS1 payload
       try {
-        const res = await fetch(`/api/students?class=${encodeURIComponent(session?.class || "")}`);
+        const res = await fetch(`/api/students?class=${encodeURIComponent(session?.class || "")}&status=active`);
         const json = await res.json();
         const list = json?.data ?? json ?? [];
         const found = list.find(
@@ -216,7 +216,7 @@ export function QrTab({ classes, onSaved }: { classes: string[]; onSaved: () => 
     if (!cardsClass) { toast.error("Select a class"); return; }
     setCardsLoading(true);
     try {
-      const res = await fetch(`/api/students?class=${encodeURIComponent(cardsClass)}`);
+      const res = await fetch(`/api/students?class=${encodeURIComponent(cardsClass)}&status=active`);
       const json = await res.json();
       const list = json?.data ?? json ?? [];
       setCardsStudents(list.map((s: { id: string; regNo: string; fullname: string }) => ({ id: s.id, regNo: s.regNo, fullname: s.fullname })));

@@ -365,6 +365,7 @@ model Student {
   homeAddress    String   @default("")
   imageUrl       String   @default("")
   portalAccess   String   @default("allowed") // A30-B2: allowed | blocked - blocks the student portal login when "blocked"
+  status         String   @default("active") // A38-3: active | graduated | transferred | withdrawn - graduates keep results but stop occupying plan/class slots
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 

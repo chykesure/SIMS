@@ -36,10 +36,26 @@ export async function GET(request: Request) {
       );
     }
 
+    // A38-3 - graduates/transferred/withdrawn students no longer occupy the
+    // student quota, and their dormant logins do not occupy the user quota.
+    const inactiveStudentIds = (
+      await db.student.findMany({
+        where: { tenantId, status: { not: "active" } },
+        select: { id: true },
+      })
+    ).map((s) => s.id);
+
     // Count actual resource usage in parallel
     const [students, users, teachers, classes, subjects] = await Promise.all([
-      db.student.count({ where: { tenantId } }),
-      db.user.count({ where: { tenantId } }),
+      db.student.count({ where: { tenantId, status: "active" } }),
+      inactiveStudentIds.length > 0
+        ? db.user.count({
+          where: {
+            tenantId,
+            NOT: { studentId: { in: inactiveStudentIds } },
+          },
+        })
+        : db.user.count({ where: { tenantId } }),
       db.teacher.count({ where: { tenantId } }),
       db.class.count({ where: { tenantId } }),
       db.subject.count({ where: { tenantId } }),

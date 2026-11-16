@@ -72,7 +72,7 @@ export function TeacherClasses() {
     try {
       setLoadingStudents(true)
       setExpandedClass(classTitle)
-      const res = await fetch(`/api/students?class=${encodeURIComponent(classTitle)}`)
+      const res = await fetch(`/api/students?class=${encodeURIComponent(classTitle)}&status=active`)
       const json = await res.json()
       if (Array.isArray(json)) {
         setStudents(json)

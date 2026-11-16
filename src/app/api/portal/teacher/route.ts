@@ -80,9 +80,9 @@ export async function GET(request: Request) {
       );
     }
 
-    // Count students in tenant
+    // Count students in tenant (A38-3 - active only; graduates excluded)
     const studentCount = await db.student.count({
-      where: { tenantId },
+      where: { tenantId, status: "active" },
     });
 
     // Count total exam scores

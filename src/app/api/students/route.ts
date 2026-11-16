@@ -29,15 +29,40 @@ async function generateRegNo(tenantId: string): Promise<string> {
   const session = activeSession
     ? `${activeSession.sessionOne}/${activeSession.sessionTwo}`
     : await db.resumption.findFirst({
-        where: { tenantId },
-        orderBy: { createdAt: "desc" },
-      }).then((r) => r?.session || `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`);
+      where: { tenantId },
+      orderBy: { createdAt: "desc" },
+    }).then((r) => r?.session || `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`);
 
-  const count = await db.student.count({ where: { tenantId } });
-  const nextNum = count + 1;
+  // A38-4 - sequence per session exactly like the reg-number preview route
+  // (/api/students/generate-reg) and the CSV import do: take the LAST existing
+  // number for this school+session and add 1. The old rule (total student
+  // count + 1) made saved regNos jump or differ from the number pre-filled in
+  // the Add Student form whenever students were deleted or imported.
+  const slashPrefix = `${abbr}/${session}/`;
+  const dashPrefix = `${abbr}-${session}-`;
+  const lastStudent = await db.student.findFirst({
+    where: {
+      tenantId,
+      OR: [
+        { regNo: { startsWith: slashPrefix } },
+        { regNo: { startsWith: dashPrefix } },
+      ],
+    },
+    orderBy: { regNo: "desc" },
+  });
+
+  let nextNum = 1;
+  if (lastStudent?.regNo) {
+    // Extract the last number from either format
+    const parts = lastStudent.regNo.split(/[\/-]/);
+    const lastNum = parseInt(parts[parts.length - 1], 10);
+    if (!isNaN(lastNum)) {
+      nextNum = lastNum + 1;
+    }
+  }
   const padded = String(nextNum).padStart(4, "0");
 
-  const regNo = `${abbr}/${session}/${padded}`;
+  const regNo = `${slashPrefix}${padded}`;
 
   const existing = await db.student.findFirst({
     where: { tenantId, regNo },
@@ -64,6 +89,11 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const classFilter = searchParams.get("class");
     const q = searchParams.get("q")?.trim() || "";
+    // A38-3 - status param: "active" filters to enrolled students, "all" (or
+    // omitted) returns everyone including graduates so historical data (past
+    // results, broadsheets, fee history) stays visible. Default = ALL on
+    // purpose: forgetting the param must never hide a graduate's history.
+    const statusFilter = searchParams.get("status")?.trim() || "";
 
     const where: Record<string, unknown> = { tenantId };
     if (classFilter) {
@@ -76,6 +106,10 @@ export async function GET(request: Request) {
         { gender: { contains: q } },
         { class: { contains: q } },
       ];
+    }
+
+    if (statusFilter && statusFilter !== "all") {
+      where.status = statusFilter;
     }
 
     const students = await db.student.findMany({
@@ -141,7 +175,9 @@ export async function POST(request: Request) {
 
     const tenant = await db.tenant.findUnique({ where: { id: tenantId } });
     if (tenant) {
-      const studentCount = await db.student.count({ where: { tenantId } });
+      // A38-3 - graduated/transferred/withdrawn students no longer occupy
+      // plan slots, so the limit check counts ACTIVE students only.
+      const studentCount = await db.student.count({ where: { tenantId, status: "active" } });
       if (studentCount >= tenant.maxStudents) {
         return NextResponse.json(
           {
@@ -276,6 +312,11 @@ export async function PUT(request: Request) {
         // A30-B2 — student portal login toggle (only the two valid values pass through)
         ...(data.portalAccess === "allowed" || data.portalAccess === "blocked"
           ? { portalAccess: data.portalAccess }
+          : {}),
+        // A38-3 - enrollment status (single re-enroll / graduate action)
+        ...(data.status === "active" || data.status === "graduated" ||
+          data.status === "transferred" || data.status === "withdrawn"
+          ? { status: data.status }
           : {}),
       },
     });

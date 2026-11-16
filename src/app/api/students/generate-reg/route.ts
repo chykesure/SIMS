@@ -69,8 +69,10 @@ export async function GET(request: Request) {
       }
     }
 
-    // Use slash format: AGS/2025/2026/059
-    const regNo = `${slashPrefix}${String(nextSeqNum).padStart(3, "0")}`;
+    // Use slash format: AGS/2025/2026/0059.
+    // A38-4 - pad to 4 digits so the number pre-filled in the Add Student
+    // form matches the width the create route actually saves (0060, not 060).
+    const regNo = `${slashPrefix}${String(nextSeqNum).padStart(4, "0")}`;
 
     return NextResponse.json({
       success: true,

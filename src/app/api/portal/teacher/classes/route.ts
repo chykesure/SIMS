@@ -25,7 +25,7 @@ export async function GET(request: Request) {
     const classesWithCounts = await Promise.all(
       classes.map(async (cls) => {
         const studentCount = await db.student.count({
-          where: { tenantId, class: cls.title },
+          where: { tenantId, class: cls.title, status: "active" },
         });
         return {
           id: cls.id,

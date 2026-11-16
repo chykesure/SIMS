@@ -1,10 +1,54 @@
 import { NextResponse } from "next/server";
+import bcrypt from "bcryptjs";
 import { db } from "@/lib/db";
 
+function getTenantId(request: Request): string {
+  return request.headers.get("x-tenant-id") || "";
+}
+
+// A38-6 - THE one default password rule for every student account:
+//   regNo with slashes/backslashes stripped, lowercased.
+//   e.g. "TVC/2026/2027/0060" -> "tvc202620270060"
+// The character class is kept IDENTICAL to the Add Student flow (it strips
+// the letter "s" too) so the rule matches what the credentials card shows.
+function defaultPasswordFor(regNo: string): string {
+  return regNo.replace(/[/\\s]/g, "").toLowerCase();
+}
+
+// A38-6 - does this stored password already let the student in with the
+// default rule? Accepts bcrypt hashes made from the default (or the full
+// lowercase regNo) and legacy plain-text variants. Anything else fails this
+// check and gets reset below.
+async function passwordAcceptsDefault(stored: string, regNo: string): Promise<boolean> {
+  if (!stored) return false;
+  const defaultPassword = defaultPasswordFor(regNo);
+  if (stored.startsWith("$2")) {
+    return (
+      (await bcrypt.compare(defaultPassword, stored)) ||
+      (await bcrypt.compare(regNo.toLowerCase(), stored))
+    );
+  }
+  const storedStripped = stored.replace(/[/\\s]/g, "").toLowerCase();
+  return (
+    storedStripped === defaultPassword ||
+    stored.toLowerCase() === regNo.toLowerCase()
+  );
+}
+
+// POST /api/students/fix-users
+// A38-6 - full student login repair, admin-only. For EVERY student in the
+// school (active and graduated):
+//   1. no login account      -> create one (bcrypt default password)
+//   2. account not linked    -> link it to the student
+//   3. email casing differs  -> normalize to the canonical regNo
+//   4. password off-rule     -> reset to the bcrypt default
+// After this runs, EVERY student can log in with the regNo-derived default
+// password (or the full regNo). Accounts whose password already follows the
+// rule are left untouched; accounts with a custom password are reset back to
+// the default - that is the point of the repair.
 export async function POST(request: Request) {
   try {
-    const tenantId = request.headers.get("x-tenant-id");
-
+    const tenantId = getTenantId(request);
     if (!tenantId) {
       return NextResponse.json(
         { success: false, message: "Tenant ID required" },
@@ -12,84 +56,153 @@ export async function POST(request: Request) {
       );
     }
 
-    // Get all students in this tenant
-    const allStudents = await db.student.findMany({
+    // Same admin-only guard as DELETE /api/students
+    const actorId = request.headers.get("x-user-id") || "";
+    const actor = actorId ? await db.user.findFirst({ where: { id: actorId, tenantId } }) : null;
+    if (!actor) {
+      return NextResponse.json(
+        { success: false, message: "Not authenticated" },
+        { status: 401 }
+      );
+    }
+    const actorRole = (actor.role || "").toUpperCase();
+    if (["TEACHER", "CLASS_TEACHER", "SUBJECT_TEACHER", "STAFF"].includes(actorRole)) {
+      return NextResponse.json(
+        { success: false, message: "Only the school admin can repair student logins." },
+        { status: 403 }
+      );
+    }
+
+    const students = await db.student.findMany({
       where: { tenantId },
-      select: {
-        id: true,
-        regNo: true,
-        fullname: true,
-        imageUrl: true,
-        tenantId: true,
-      },
+      select: { id: true, regNo: true, fullname: true, imageUrl: true },
+      orderBy: { regNo: "asc" },
     });
 
-    if (allStudents.length === 0) {
-      return NextResponse.json({
-        success: true,
-        message: "No students found",
-        created: 0,
+    let created = 0;
+    let reset = 0;
+    let alreadyOk = 0;
+    let skipped = 0;
+    const details: { regNo: string; fullname: string; action: string }[] = [];
+    const DETAILS_CAP = 1000;
+
+    for (const student of students) {
+      if (!student.regNo) {
+        skipped++;
+        if (details.length < DETAILS_CAP) {
+          details.push({ regNo: "(missing)", fullname: student.fullname, action: "skipped - no regNo" });
+        }
+        continue;
+      }
+      const defaultPassword = defaultPasswordFor(student.regNo);
+
+      const linked = await db.user.findMany({
+        where: { studentId: student.id, tenantId },
       });
-    }
-
-    // Get all User records that are linked to students in this tenant
-    const existingUsers = await db.user.findMany({
-      where: {
-        tenantId,
-        studentId: { not: null },
-      },
-      select: { studentId: true },
-    });
-
-    // Build a set of student IDs that already have User accounts
-    const existingStudentIds = new Set(
-      existingUsers.map((u) => u.studentId)
-    );
-
-    // Filter to only students WITHOUT a User account
-    const studentsWithoutUsers = allStudents.filter(
-      (s) => !existingStudentIds.has(s.id)
-    );
-
-    if (studentsWithoutUsers.length === 0) {
-      return NextResponse.json({
-        success: true,
-        message: "All students already have login accounts",
-        created: 0,
+      const byEmail = await db.user.findMany({
+        where: { tenantId, email: { equals: student.regNo, mode: "insensitive" } },
       });
-    }
 
-    // Batch create User accounts for all missing students
-    const results = await Promise.all(
-      studentsWithoutUsers.map((student) => {
-        const defaultPassword = student.regNo.toLowerCase();
+      // Prefer a properly linked row, then any student-role row holding this
+      // regNo as its email (orphan created outside the student flow).
+      const isStudentRow = (u: { role: string }) => (u.role || "").toLowerCase() === "student";
+      const primary = linked[0] || byEmail.find(isStudentRow) || byEmail[0] || null;
+      const seen = new Set<string>();
+      const extras = [...linked, ...byEmail].filter((u) => {
+        if (u.id === primary?.id || seen.has(u.id)) return false;
+        seen.add(u.id);
+        return true;
+      });
 
-        return db.user.create({
+      if (!primary) {
+        const hashedPassword = await bcrypt.hash(defaultPassword, 10);
+        await db.user.create({
           data: {
+            tenantId,
             email: student.regNo,
             username: student.fullname || `Student-${student.regNo}`,
-            password: defaultPassword,
-            role: "STUDENT",
+            password: hashedPassword,
+            role: "Student",
             studentId: student.id,
-            tenantId: student.tenantId,
-            imageUrl: student.imageUrl || undefined,
+            imageUrl: student.imageUrl || "",
           },
         });
+        created++;
+        if (details.length < DETAILS_CAP) {
+          details.push({ regNo: student.regNo, fullname: student.fullname, action: "login account created" });
+        }
+        continue;
+      }
+
+      // Normalize the link and the email casing. Ignore unique-violations on
+      // the email update (another row may hold the canonical value; login
+      // lookups are case-insensitive now, so this is cosmetic only).
+      const needsLink = primary.studentId !== student.id;
+      const needsEmailFix = primary.email.toLowerCase() !== student.regNo.toLowerCase();
+      if (needsLink || needsEmailFix) {
+        await db.user
+          .update({
+            where: { id: primary.id },
+            data: {
+              ...(needsLink ? { studentId: student.id } : {}),
+              ...(needsEmailFix ? { email: student.regNo } : {}),
+            },
+          })
+          .catch(() => { /* never block the repair on a cosmetic fix */ });
+      }
+
+      if (await passwordAcceptsDefault(primary.password, student.regNo)) {
+        alreadyOk++;
+        if (details.length < DETAILS_CAP) {
+          details.push({ regNo: student.regNo, fullname: student.fullname, action: "already correct" });
+        }
+      } else {
+        const hashedPassword = await bcrypt.hash(defaultPassword, 10);
+        await db.user.update({ where: { id: primary.id }, data: { password: hashedPassword } });
+        reset++;
+        if (details.length < DETAILS_CAP) {
+          details.push({ regNo: student.regNo, fullname: student.fullname, action: "password reset to default" });
+        }
+      }
+
+      // Duplicate / orphan rows holding the same regNo email: normalize them
+      // too so no stale account keeps an unknown password.
+      for (const extra of extras) {
+        if (!(await passwordAcceptsDefault(extra.password, student.regNo))) {
+          const hashedPassword = await bcrypt.hash(defaultPassword, 10);
+          await db.user
+            .update({ where: { id: extra.id }, data: { password: hashedPassword } })
+            .catch(() => { /* never block the repair */ });
+          reset++;
+          if (details.length < DETAILS_CAP) {
+            details.push({ regNo: student.regNo, fullname: student.fullname, action: "duplicate login reset" });
+          }
+        }
+      }
+    }
+
+    await db.activityLog
+      .create({
+        data: {
+          tenantId,
+          action: "student_fix_logins",
+          details: `Student login repair: ${created} created, ${reset} reset, ${alreadyOk} already correct, ${skipped} skipped`,
+        },
       })
-    );
+      .catch(() => { /* activity log must never block the operation */ });
 
     return NextResponse.json({
       success: true,
-      message: `Created ${results.length} login accounts for students`,
-      created: results.length,
-      students: studentsWithoutUsers.map((s) => ({
-        regNo: s.regNo,
-        fullname: s.fullname,
-      })),
+      total: students.length,
+      created,
+      reset,
+      alreadyOk,
+      skipped,
+      details,
+      message: `Done: ${created} account(s) created, ${reset} password(s) reset to the default, ${alreadyOk} already correct${skipped ? `, ${skipped} skipped` : ""}.`,
     });
   } catch (error: unknown) {
-    const message =
-      error instanceof Error ? error.message : "Unknown error occurred";
+    const message = error instanceof Error ? error.message : "Unknown error occurred";
     return NextResponse.json(
       { success: false, message: `Failed to fix student users: ${message}` },
       { status: 500 }

@@ -306,7 +306,7 @@ export default function ExamView() {
     }
     (async () => {
       try {
-        const res = await fetch(`/api/students?class=${encodeURIComponent(selectedClass)}`);
+        const res = await fetch(`/api/students?class=${encodeURIComponent(selectedClass)}&status=active`);
         if (res.ok) setStudents(await res.json());
       } catch {
         /* ignore */

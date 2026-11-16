@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import bcrypt from "bcryptjs";
 import { db } from "@/lib/db";
 
 function getTenantId(request: Request): string {
@@ -190,8 +191,8 @@ export async function POST(request: Request) {
       ? `${activeSession.sessionOne}/${activeSession.sessionTwo}`
       : new Date().getFullYear();
 
-    // Check plan limit
-    const currentStudentCount = await db.student.count({ where: { tenantId } });
+    // Check plan limit (A38-3 - active students only; graduates free their slots)
+    const currentStudentCount = await db.student.count({ where: { tenantId, status: "active" } });
     const availableSlots = tenant.maxStudents - currentStudentCount;
 
     // Process rows
@@ -274,8 +275,10 @@ export async function POST(request: Request) {
           continue;
         }
 
-        // Generate registration number (slash format: AGS/2025/2026/059)
-        const regNo = `${schoolInitials}/${sessionLabel}/${String(nextSeqNum).padStart(3, "0")}`;
+        // Generate registration number (slash format: AGS/2025/2026/0059).
+        // A38-4 - pad to 4 digits so imported regNos match the width the Add
+        // Student flow produces (0060, not 060).
+        const regNo = `${schoolInitials}/${sessionLabel}/${String(nextSeqNum).padStart(4, "0")}`;
         nextSeqNum++;
 
         // Create student
@@ -296,16 +299,21 @@ export async function POST(request: Request) {
           },
         });
 
-        // Auto-create User login account for the student
+        // Auto-create User login account for the student.
+        // A38-4 - store the same bcrypt-hashed stripped default password the
+        // Add Student flow uses ("tvc202620270060"), not the raw regNo in
+        // plain text. Plain-text full-regNo passwords made imported students
+        // unable to log in with the advertised password rule.
         try {
-          const defaultPassword = regNo.toLowerCase();
+          const defaultPassword = regNo.replace(/[/\\s]/g, "").toLowerCase();
+          const hashedPassword = await bcrypt.hash(defaultPassword, 10);
           await db.user.create({
             data: {
               tenantId,
               email: regNo,
               username: fullname,
-              password: defaultPassword,
-              role: "STUDENT",
+              password: hashedPassword,
+              role: "Student",
               studentId: student.id,
               imageUrl: "",
             },
