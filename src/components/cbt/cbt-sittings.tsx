@@ -270,9 +270,9 @@ export function CbtSittingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+          <DialogTitle className="flex items-center gap-2 pr-10">
             <CalendarClock className="size-5" /> Individual Release - {exam.title}
           </DialogTitle>
           <DialogDescription>
@@ -299,7 +299,7 @@ export function CbtSittingsDialog({
           </div>
 
           {/* Add / release row */}
-          <div className="grid gap-3 rounded-lg border p-3 sm:grid-cols-2">
+          <div className="grid gap-3 rounded-lg border p-3 lg:grid-cols-2">
             <div className="space-y-2">
               <Label className="text-xs font-medium">Add / update a sitting</Label>
               <Select value={studentId} onValueChange={setStudentId}>
@@ -316,8 +316,8 @@ export function CbtSittingsDialog({
                 <Checkbox id="sittings-only-class" checked={onlyExamClass} onCheckedChange={(v) => setOnlyExamClass(v === true)} />
                 <Label htmlFor="sittings-only-class" className="font-normal">show only {exam.class} students</Label>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                <Input type="date" value={slotDate} onChange={(e) => setSlotDate(e.target.value)} />
+              <div className="grid grid-cols-2 gap-2">
+                <Input type="date" value={slotDate} onChange={(e) => setSlotDate(e.target.value)} className="col-span-2" />
                 <Input type="time" value={slotStart} onChange={(e) => setSlotStart(e.target.value)} title="Start time" />
                 <Input type="time" value={slotFinish} onChange={(e) => setSlotFinish(e.target.value)} title="Finish time" />
               </div>

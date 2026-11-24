@@ -4,12 +4,17 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import nodemailer from "nodemailer";
 
+// A39-3: read the SMTP user from the environment. Never hardcode the address
+// here -- Netlify secrets scanning fails the whole build when the literal value
+// of the DEV_GMAIL_USER env var appears in repo code.
+const SMTP_USER = process.env.DEV_GMAIL_USER || "";
+
 const transporter = nodemailer.createTransport({
   host: "smtp.gmail.com",
   port: 465,
   secure: true, // use SSL
   auth: {
-    user: "chyketech@gmail.com",
+    user: SMTP_USER,
     pass: process.env.GMAIL_APP_PASS,
   },
 });
@@ -94,9 +99,8 @@ export async function POST(request: Request) {
       </div>
     </div>`;
 
-    // Send email in background (don't block the response)
     transporter.sendMail({
-      from: `"Chyksys" <chyketech@gmail.com>`,
+      from: `"Chyksys" <${SMTP_USER}>`,
       to: user.recoveryEmail || user.email,
       subject: `Password Reset Code — ${schoolName}`,
       html: emailHtml,

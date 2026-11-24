@@ -4,7 +4,10 @@
 
 [build.environment]
   NODE_VERSION = "20"
-  SECRETS_SCAN_OMIT_KEYS = "NEXT_PUBLIC_APP_NAME"
+  # A39-3: DEV_GMAIL_USER is just a Gmail address, not a credential. Omitting
+  # it stops Netlify from failing builds when the address appears in code/text.
+  # The app-password vars stay scanned and will still fail the build if leaked.
+  SECRETS_SCAN_OMIT_KEYS = "NEXT_PUBLIC_APP_NAME,DEV_GMAIL_USER"
 
 [[plugins]]
   package = "@netlify/plugin-nextjs"
