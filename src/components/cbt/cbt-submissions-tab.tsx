@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import {
   BarChart3, Loader2, Clock, CheckCircle2, Users, Trophy, TrendingUp, Target, UploadCloud, Download,
-  PenLine, BookOpenCheck, Hourglass, Projector, Printer, LayoutGrid, X, Maximize2, Minimize2,
+  PenLine, BookOpenCheck, Hourglass, Projector, Printer, LayoutGrid, X, Maximize2, Minimize2, BookOpen,
 } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
@@ -56,6 +56,7 @@ interface GradeItem {
   type: string;
   text: string;
   image: string;
+  passage?: string; // A39-4 - reading passage (comprehension), shown above the question
   marks: number;
   theory: boolean;
   selectedIndex: number;
@@ -106,6 +107,7 @@ interface ProjectorQuestion {
   options: unknown;
   marks: number;
   image?: string;
+  passage?: string; // A39-4 - reading passage (comprehension)
 }
 interface ProjectorExam {
   id: string;
@@ -643,6 +645,15 @@ export function SubmissionsTab({ examId, onExamChange }: { examId: string | null
               ) : (
                 detail.items.filter((i) => i.theory).map((it) => (
                   <div key={it.questionId} className="space-y-2.5 rounded-xl border p-4">
+                    {/* A39-4 - the passage, so the teacher grades the answer in context */}
+                    {it.passage && (
+                      <div className="rounded-lg border border-sky-200 bg-sky-50/60 p-3">
+                        <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-sky-700">
+                          <BookOpen className="size-3" /> Passage
+                        </p>
+                        <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-sky-950">{it.passage}</p>
+                      </div>
+                    )}
                     <div className="flex items-start justify-between gap-3">
                       <p className="text-sm font-medium leading-relaxed">
                         <span className="mr-1 font-bold">Q{it.no}.</span>
@@ -913,6 +924,8 @@ export function ProjectorOverlay({ examId, onClose }: { examId: string; onClose:
   const onPaper = (data?.theoryMode || "typed") === "on_paper";
   const showA = view !== "b";
   const showB = view !== "a";
+  // A39-4 - each unique passage shows once, above its first question (all views)
+  const seenPassages = new Set<string>();
 
   if (!mounted) return null;
 
@@ -983,8 +996,17 @@ export function ProjectorOverlay({ examId, onClose }: { examId: string; onClose:
                   {objectives.map((q, qi) => {
                     const opts = projOptionsOf(q);
                     const isTF = (q.type || "").toUpperCase() === "TRUE_FALSE";
+                    const passage = q.passage || "";
+                    const showPassage = passage !== "" && !seenPassages.has(passage);
+                    if (showPassage) seenPassages.add(passage);
                     return (
                       <li key={q.id}>
+                        {showPassage && (
+                          <div className="mb-3 rounded-lg border-2 border-slate-300 bg-slate-50 p-4">
+                            <p className="text-sm font-bold uppercase tracking-widest text-slate-600">Passage</p>
+                            <p className="mt-2 whitespace-pre-line text-lg leading-relaxed">{passage}</p>
+                          </div>
+                        )}
                         <p className="whitespace-pre-line text-lg font-medium leading-relaxed">
                           <span className="font-bold">{qi + 1}. </span>
                           {q.text}
@@ -1023,6 +1045,17 @@ export function ProjectorOverlay({ examId, onClose }: { examId: string; onClose:
                 <ol className="mt-5 space-y-8">
                   {theories.map((q, qi) => (
                     <li key={q.id}>
+                      {(() => {
+                        const passage = q.passage || "";
+                        const showPassage = passage !== "" && !seenPassages.has(passage);
+                        if (showPassage) seenPassages.add(passage);
+                        return showPassage ? (
+                          <div className="mb-3 rounded-lg border-2 border-slate-300 bg-slate-50 p-4">
+                            <p className="text-sm font-bold uppercase tracking-widest text-slate-600">Passage</p>
+                            <p className="mt-2 whitespace-pre-line text-lg leading-relaxed">{passage}</p>
+                          </div>
+                        ) : null;
+                      })()}
                       <p className="whitespace-pre-line text-lg font-medium leading-relaxed">
                         <span className="font-bold">{qi + 1}. </span>
                         {q.text}

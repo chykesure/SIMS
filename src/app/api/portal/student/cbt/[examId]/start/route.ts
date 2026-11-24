@@ -33,7 +33,7 @@ export async function POST(
           orderBy: { order: "asc" },
           include: {
             question: {
-              select: { id: true, text: true, type: true, options: true, correctIndex: true, marks: true, image: true },
+              select: { id: true, text: true, type: true, options: true, correctIndex: true, marks: true, image: true, passage: true }, // A39-4 passage
             },
           },
         },

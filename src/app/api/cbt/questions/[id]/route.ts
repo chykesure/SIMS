@@ -1,5 +1,5 @@
 // src/app/api/cbt/questions/[id]/route.ts
-// CBT Question Bank — update & delete (teacher/admin)
+// CBT Question Bank -- update & delete (teacher/admin)
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -22,12 +22,12 @@ export async function PUT(
     if (!existing) return jsonError("Question not found", 404);
 
     const body = await request.json();
-    const { subject, class: klass, type, text, options, correctIndex, marks, explanation, image, modelAnswer } = body;
+    const { subject, class: klass, type, text, options, correctIndex, marks, explanation, image, modelAnswer, passage } = body;
 
     if (!subject?.trim()) return jsonError("Subject is required");
     if (!text?.trim()) return jsonError("Question text is required");
 
-    // A28 — THEORY questions: no options; marking guide lives in modelAnswer
+    // A28 -- THEORY questions: no options; marking guide lives in modelAnswer
     if (type === "THEORY") {
       const question = await db.cbtQuestion.update({
         where: { id },
@@ -42,6 +42,7 @@ export async function PUT(
           modelAnswer: (modelAnswer || "").trim(),
           explanation: (explanation || "").trim(),
           image: typeof image === "string" ? image.trim() : "",
+          passage: typeof passage === "string" ? passage.trim() : "", // A39-4
         },
       });
       return NextResponse.json({ success: true, data: question, message: "Question updated" });
@@ -65,8 +66,10 @@ export async function PUT(
         options: cleanedOptions,
         correctIndex: idx,
         marks: Math.max(1, Math.min(100, Number(marks) || 1)),
+        modelAnswer: "",
         explanation: (explanation || "").trim(),
         image: typeof image === "string" ? image.trim() : "",
+        passage: typeof passage === "string" ? passage.trim() : "", // A39-4
       },
     });
 

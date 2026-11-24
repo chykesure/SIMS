@@ -2,6 +2,8 @@
 // Submit an attempt: server-side grading against the answer key.
 // Advances the pausable clock first — if time ran out (or the exam window
 // closed) the attempt is flagged autoSubmitted = true.
+// A28 — papers with THEORY questions report theoryPending: objectives are
+// graded instantly; the theory part waits for the teacher's manual grading.
 // The result is only returned to the student when the exam's
 // showResultToStudent setting is ON; scores always stay visible to staff.
 
@@ -36,7 +38,9 @@ export async function POST(
       return NextResponse.json({
         success: true,
         data: {
-          result: showResult ? { score: attempt.score, totalMarks: attempt.totalMarks, percentage, theoryPending: pending } : null,
+          result: showResult
+            ? { score: attempt.score, totalMarks: attempt.totalMarks, percentage, theoryPending: pending }
+            : null,
           resultHidden: !showResult,
         },
       });
@@ -47,18 +51,24 @@ export async function POST(
 
     let result: { score: number; totalMarks: number; percentage: number; theoryPending?: boolean };
     let auto = false;
+
     if (tick.expired) {
       auto = true;
+      result = {
+        score: tick.score ?? 0,
+        totalMarks: tick.totalMarks ?? 0,
+        percentage: tick.percentage ?? 0,
+        theoryPending: tick.theoryPending,
+      };
+    } else {
+      const graded = await finalizeAttempt(attempt.id, student.tenantId, false);
+      if (!graded.ok) return NextResponse.json({ success: false, message: graded.message }, { status: 500 });
       result = {
         score: graded.score ?? 0,
         totalMarks: graded.totalMarks ?? 0,
         percentage: graded.percentage ?? 0,
         theoryPending: graded.theoryPending,
       };
-    } else {
-      const graded = await finalizeAttempt(attempt.id, student.tenantId, false);
-      if (!graded.ok) return NextResponse.json({ success: false, message: graded.message }, { status: 500 });
-      result = { score: graded.score, totalMarks: graded.totalMarks, percentage: graded.percentage };
     }
 
     return NextResponse.json({

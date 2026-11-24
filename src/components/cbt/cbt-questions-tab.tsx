@@ -32,6 +32,7 @@ export interface CbtQuestionRow {
   class: string;
   type: "MCQ" | "TRUE_FALSE" | "THEORY";
   text: string;
+  passage?: string; // A39-4 - reading passage (comprehension)
   options: string[];
   correctIndex: number;
   marks: number;
@@ -46,6 +47,7 @@ interface FormState {
   class: string;
   type: "MCQ" | "TRUE_FALSE" | "THEORY";
   text: string;
+  passage: string; // A39-4 - reading passage (comprehension), empty = none
   options: string[];
   correctIndex: number;
   marks: number;
@@ -55,7 +57,7 @@ interface FormState {
 }
 
 function emptyForm(): FormState {
-  return { subject: "", class: "", type: "MCQ", text: "", options: ["", "", "", ""], correctIndex: 0, marks: 1, modelAnswer: "", explanation: "", image: "" };
+  return { subject: "", class: "", type: "MCQ", text: "", passage: "", options: ["", "", "", ""], correctIndex: 0, marks: 1, modelAnswer: "", explanation: "", image: "" };
 }
 
 const TRUE_FALSE_OPTIONS = ["True", "False"];
@@ -70,7 +72,8 @@ interface ParsedQuestion {
   marks: number;
   modelAnswer?: string; // A34 - THEORY marking guide (AI generation)
   explanation: string;
-  diagram?: string; // A36 - AI description of the diagram to draw/attach (empty when none)
+  passage?: string; // A39-4 - reading passage (comprehension)
+  diagram?: string;
 }
 // Minimal CSV parser - supports quoted fields and escaped quotes ("")
 function parseCsv(text: string, delim: string): string[][] {
@@ -167,6 +170,9 @@ function parseQuestions(raw: string): { questions: ParsedQuestion[]; errors: str
     const type = hasType ? parseType(cols[1]) : "MCQ";
     const off = hasType ? 0 : -1;
     const marks = Math.max(1, Math.min(100, parseInt((cols[7 + off] || "1").trim(), 10) || 1));
+    // A39-4 - optional last column: the reading passage this question belongs to
+    // (quoted text may contain line breaks). Leave empty for standalone questions.
+    const passage = (cols[8 + off] || "").trim();
 
     if (type === "TRUE_FALSE") {
       const options = [...TRUE_FALSE_OPTIONS];
@@ -175,7 +181,7 @@ function parseQuestions(raw: string): { questions: ParsedQuestion[]; errors: str
         .map((c) => (c || "").trim().toUpperCase())
         .find((c) => [...TF_ANSWERS_ANY, "A", "B"].includes(c));
       const correctIndex = tfCell === "FALSE" || tfCell === "F" || tfCell === "B" ? 1 : 0;
-      questions.push({ text, type, options, correctIndex, marks, explanation: "" });
+      questions.push({ text, type, options, correctIndex, marks, explanation: "", passage });
       return;
     }
 
@@ -188,27 +194,27 @@ function parseQuestions(raw: string): { questions: ParsedQuestion[]; errors: str
       const rest = cols.slice(1).map((c) => (c || "").trim().toUpperCase()).filter(Boolean);
       if (rest.length > 0 && rest.every((c) => TF_ANSWERS_ANY.includes(c))) {
         const ans = rest[rest.length - 1];
-        questions.push({ text, type: "TRUE_FALSE", options: [...TRUE_FALSE_OPTIONS], correctIndex: TF_ANSWERS_TRUE.includes(ans) ? 0 : 1, marks, explanation: "" });
+        questions.push({ text, type: "TRUE_FALSE", options: [...TRUE_FALSE_OPTIONS], correctIndex: TF_ANSWERS_TRUE.includes(ans) ? 0 : 1, marks, explanation: "", passage });
         return;
       }
     }
 
     if (options.length < 2) {
-      errors.push(`Row ${row}: needs at least 2 options (found ${cols.length} column(s) with "${delimName}" separator - expected: question,type,A,B,C,D,correct,marks)`);
+      errors.push(`Row ${row}: needs at least 2 options (found ${cols.length} column(s) with "${delimName}" separator - expected: question,type,A,B,C,D,correct,marks,passage)`);
       return;
     }
     if (correctIndex < 0 || correctIndex >= options.length) { errors.push(`Row ${row}: correct option must be A-${String.fromCharCode(64 + options.length)}`); return; }
 
-    questions.push({ text, type, options, correctIndex, marks, explanation: "" });
+    questions.push({ text, type, options, correctIndex, marks, explanation: "", passage });
   });
 
   return { questions, errors };
 }
 
-const TEMPLATE_CSV = `question,type,A,B,C,D,correct,marks
-"What is 2 + 2?",MCQ,3,4,5,6,B,1
-"The sun is a star.",TF,,,,,True,1
-"Which of these is a primary colour?",MCQ,Red,Orange,Purple,Green,A,2
+const TEMPLATE_CSV = `question,type,A,B,C,D,correct,marks,passage
+"What is 2 + 2?",MCQ,3,4,5,6,B,1,
+"The sun is a star.",TF,,,,,True,1,
+"Why did the tortoise cross the road?",MCQ,Food,Water,Shelter,Fun,C,2,"Read the passage, then choose the best option."
 `;
 
 export function QuestionsTab({ subjects, classes }: { subjects: string[]; classes: string[] }) {
@@ -320,6 +326,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       modelAnswer: q.modelAnswer || "",
       explanation: q.explanation || "",
       image: q.image || "",
+      passage: q.passage || "", // A39-4
     });
     setDialogOpen(true);
   };
@@ -372,6 +379,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
           modelAnswer: form.modelAnswer,
           explanation: form.explanation,
           image: form.image,
+          passage: form.passage, // A39-4
         };
         const res = form.id
           ? await fetch(`/api/cbt/questions/${form.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
@@ -380,6 +388,9 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
         if (!res.ok || !json.success) throw new Error(json.message || "Failed to save question");
         toast.success(json.message || "Saved");
         if (!form.id && stay) {
+          // A39-4: passage is deliberately KEPT on "Save & add next" - a teacher
+          // creating a comprehension set pastes the passage once and types all
+          // the questions that belong to it.
           setForm((f) => ({ ...f, id: undefined, text: "", modelAnswer: "", explanation: "", image: "" }));
         } else {
           setDialogOpen(false);
@@ -413,6 +424,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
         modelAnswer: "",
         explanation: form.explanation,
         image: form.image,
+        passage: form.passage, // A39-4
       };
       const res = form.id
         ? await fetch(`/api/cbt/questions/${form.id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) })
@@ -639,27 +651,27 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       setGenResults(questions.map((q) => (
         q.type === "THEORY"
           ? {
-              text: q.text,
-              type: "THEORY" as const,
-              options: [],
-              correctIndex: -1,
-              marks: Math.max(1, Math.min(100, Number(q.marks) || 5)),
-              modelAnswer: q.modelAnswer || "",
-              explanation: "",
-              diagram: q.diagram || "", // A36
-              selected: true,
-            }
+            text: q.text,
+            type: "THEORY" as const,
+            options: [],
+            correctIndex: -1,
+            marks: Math.max(1, Math.min(100, Number(q.marks) || 5)),
+            modelAnswer: q.modelAnswer || "",
+            explanation: "",
+            diagram: q.diagram || "", // A36
+            selected: true,
+          }
           : {
-              text: q.text,
-              type: "MCQ" as const,
-              options: q.options || [],
-              correctIndex: Number.isInteger(q.correctIndex) ? Number(q.correctIndex) : 0,
-              marks: 1,
-              modelAnswer: "",
-              explanation: q.explanation || "",
-              diagram: q.diagram || "", // A36
-              selected: true,
-            }
+            text: q.text,
+            type: "MCQ" as const,
+            options: q.options || [],
+            correctIndex: Number.isInteger(q.correctIndex) ? Number(q.correctIndex) : 0,
+            marks: 1,
+            modelAnswer: "",
+            explanation: q.explanation || "",
+            diagram: q.diagram || "", // A36
+            selected: true,
+          }
       )));
       setGenEditIdx(null);
       setGenRemaining(typeof json.data?.remaining === "number" ? json.data.remaining : null);
@@ -710,11 +722,8 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
             correctIndex: q.correctIndex,
             marks: q.marks,
             modelAnswer: q.modelAnswer || "",
-            // A36 - the diagram note rides in the explanation so it survives the
-            // import and the teacher sees it when editing (attach image there)
-            explanation: q.diagram
-              ? `[Diagram needed: ${q.diagram}]${q.explanation ? " " + q.explanation : ""}`
-              : q.explanation,
+            explanation: q.explanation,
+            passage: q.passage || "", // A39-4
           })),
         }),
       });
@@ -857,6 +866,11 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                       <TableCell className="max-w-sm">
                         <p className="truncate text-sm font-medium">
                           {q.text}
+                          {q.passage && (
+                            <Badge variant="outline" className="ml-1.5 px-1.5 text-[10px] text-sky-600" title="Has a reading passage">
+                              <BookOpen className="size-3" />
+                            </Badge>
+                          )}
                           {q.image && (
                             <Badge variant="outline" className="ml-1.5 px-1.5 text-[10px] text-muted-foreground" title="Has a diagram/image">
                               <ImageIcon className="size-3" />
@@ -966,6 +980,23 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                 onChange={(e) => setForm((f) => ({ ...f, text: e.target.value }))}
                 placeholder="What is the value of x if 2x + 6 = 14?"
               />
+            </div>
+
+            {/* A39-4 - reading passage (comprehension) */}
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <BookOpen className="size-3.5 text-sky-600" />
+                <Label>Passage (optional - comprehension)</Label>
+              </div>
+              <Textarea
+                rows={6}
+                value={form.passage}
+                onChange={(e) => setForm((f) => ({ ...f, passage: e.target.value }))}
+                placeholder={"Paste the reading passage here ONLY for questions that belong to it.\n\nEvery question with the same passage shows the passage above it during the exam. Leave empty for normal questions."}
+              />
+              <p className="text-xs text-muted-foreground">
+                Comprehension exams: paste the passage once, then use "Save &amp; add next" for every question on that passage - the passage stays in the box while the question text clears.
+              </p>
             </div>
 
             <div className="space-y-1.5">
@@ -1250,8 +1281,8 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                           {q.type === "THEORY" ? (
                             <>
                               <div className="space-y-1">
-                              <Label className="text-xs">Marking guide / expected answer</Label>
-                              <Textarea rows={3} value={q.modelAnswer || ""} onChange={(e) => updateGenQuestion(i, { modelAnswer: e.target.value })} />
+                                <Label className="text-xs">Marking guide / expected answer</Label>
+                                <Textarea rows={3} value={q.modelAnswer || ""} onChange={(e) => updateGenQuestion(i, { modelAnswer: e.target.value })} />
                               </div>
                               <div className="flex items-center gap-2">
                                 <Label className="text-xs">Marks</Label>
@@ -1390,7 +1421,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
             </div>
 
             <div className="space-y-1.5">
-              <Label>Or paste rows (question, type, A, B, C, D, correct, marks)</Label>
+              <Label>Or paste rows (question, type, A, B, C, D, correct, marks, passage)</Label>
               <Textarea
                 rows={8}
                 value={importText}
@@ -1399,7 +1430,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                 placeholder={'What is 2 + 2?,MCQ,3,4,5,6,B,1\nThe sun is a star.,TF,,,,,True,1'}
               />
               <p className="text-xs text-muted-foreground">
-                Columns: question, type (MCQ/TF), options A-D, correct (A/B/C/D or True/False), marks (default 1). The type column is optional - question,A,B,C,D,correct also works, and True/False-only rows import as TF. Separators comma, semicolon and Tab are auto-detected. Quote any text containing the separator.
+                  Columns: question, type (MCQ/TF), options A-D, correct (A/B/C/D or True/False), marks (default 1), passage (optional last column - the reading passage, quote it if it contains commas; line breaks are kept). The type column is optional - question,A,B,C,D,correct also works, and True/False-only rows import as TF. Separators comma, semicolon and Tab are auto-detected.
               </p>
             </div>
 

@@ -78,7 +78,7 @@ export async function POST(request: Request) {
     if (!user || !isStaffRole(user.role)) return jsonError("Access denied", 403);
 
     const body = await request.json();
-    const { subject, class: klass, type, text, options, correctIndex, marks, explanation, image, modelAnswer } = body;
+    const { subject, class: klass, type, text, options, correctIndex, marks, explanation, image, modelAnswer, passage } = body;
 
     if (!subject?.trim()) return jsonError("Subject is required");
     if (!text?.trim()) return jsonError("Question text is required");
@@ -100,6 +100,7 @@ export async function POST(request: Request) {
           modelAnswer: (modelAnswer || "").trim(),
           explanation: (explanation || "").trim(),
           image: typeof image === "string" ? image.trim() : "",
+          passage: typeof passage === "string" ? passage.trim() : "", // A39-4
           createdBy: userId,
         },
       });
@@ -132,6 +133,7 @@ export async function POST(request: Request) {
         modelAnswer: "",
         explanation: (explanation || "").trim(),
         image: typeof image === "string" ? image.trim() : "",
+        passage: typeof passage === "string" ? passage.trim() : "", // A39-4
         createdBy: userId,
       },
     });

@@ -116,7 +116,7 @@ export async function GET(
           orderBy: { order: "asc" },
           include: {
             question: {
-              select: { id: true, text: true, type: true, options: true, marks: true, correctIndex: true, subject: true, class: true, image: true, explanation: true },
+              select: { id: true, text: true, type: true, options: true, marks: true, correctIndex: true, subject: true, class: true, image: true, explanation: true, passage: true }, // A39-4 passage
             },
           },
         },

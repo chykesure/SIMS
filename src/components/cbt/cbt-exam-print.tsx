@@ -35,6 +35,7 @@ interface PrintQuestion {
   modelAnswer?: string; // A28 - THEORY marking guide (printed only on the review copy)
   explanation?: string;
   image?: string;
+  passage?: string; // A39-4 - reading passage (comprehension)
 }
 
 interface PrintExamData {
@@ -57,6 +58,16 @@ interface PrintExamData {
 }
 
 const LETTERS = ["A", "B", "C", "D", "E", "F"];
+
+// A39-4 - reading passage block for the printed paper (black & white: prints cleanly)
+function PassageBlock({ text }: { text: string }) {
+  return (
+    <div className="mb-2 break-inside-avoid rounded border border-black/50 bg-black/[0.03] p-2.5">
+      <p className="text-[10px] font-bold uppercase tracking-wider">Passage</p>
+      <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{text}</p>
+    </div>
+  );
+}
 
 function optionsOf(q: PrintQuestion): string[] {
   return Array.isArray(q.options) ? q.options.map((o) => String(o)) : [];
@@ -141,6 +152,11 @@ export function CbtExamPrint({ examId, onClose }: { examId: string; onClose: () 
       className="mx-auto max-w-[820px] bg-white p-6 font-serif text-black shadow-xl md:p-10"
       style={{ fontFamily: "Georgia, 'Times New Roman', serif" }}
     >
+    {(() => {
+      // A39-4 - each unique passage prints ONCE, above the first question that
+      // carries it (classic paper layout: passage, then its questions).
+      const seenPassages = new Set<string>();
+      return (<>
       {/* Header */}
       <div className="border-b-2 border-black pb-3 text-center">
         <p className="text-lg font-bold uppercase tracking-wide">
@@ -204,8 +220,13 @@ export function CbtExamPrint({ examId, onClose }: { examId: string; onClose: () 
               const opts = optionsOf(q);
               const correct = correctIndexOf(q, opts.length);
               const isTrueFalse = (q.type || "").toUpperCase() === "TRUE_FALSE";
+              // A39-4 - the passage prints once, above the first question carrying it
+              const passage = q.passage || "";
+              const showPassage = passage !== "" && !seenPassages.has(passage);
+              if (showPassage) seenPassages.add(passage);
               return (
                 <li key={q.id} className="break-inside-avoid">
+                  {showPassage && <PassageBlock text={passage} />}
                   <p className="whitespace-pre-wrap text-sm font-medium leading-relaxed">
                     <span className="font-bold">{i + 1}. </span>
                     {q.text}
@@ -262,6 +283,13 @@ export function CbtExamPrint({ examId, onClose }: { examId: string; onClose: () 
           <ol className="mt-4 space-y-5">
             {theoryQuestions.map((q, i) => (
               <li key={q.id} className="break-inside-avoid">
+                {(() => {
+                  // A39-4 - same once-per-passage rule for Section B
+                  const passage = q.passage || "";
+                  const showPassage = passage !== "" && !seenPassages.has(passage);
+                  if (showPassage) seenPassages.add(passage);
+                  return showPassage ? <PassageBlock text={passage} /> : null;
+                })()}
                 <p className="whitespace-pre-wrap text-sm font-medium leading-relaxed">
                   <span className="font-bold">{i + 1}. </span>
                   {q.text}
@@ -321,8 +349,11 @@ export function CbtExamPrint({ examId, onClose }: { examId: string; onClose: () 
       )}
 
       <p className="mt-6 border-t border-black/30 pt-2 text-center text-[10px] text-black/60">
-        {data.tenant?.name || "School"} | printed {new Date().toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" })} | SchoolDesk CBT
+        {data.tenant?.name || "School"} | printed {new Date().toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" })} | Chyksys CBT
       </p>
+      </>
+      );
+      })()}
     </div>
   ) : null;
 

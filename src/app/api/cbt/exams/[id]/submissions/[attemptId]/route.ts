@@ -1,7 +1,8 @@
 // src/app/api/cbt/exams/[id]/submissions/[attemptId]/route.ts
-// A28 — staff view of ONE attempt for manual theory grading.
+// A28 -- staff view of ONE attempt for manual theory grading.
 // Merges the served paper, the server-only answer key (marking guides) and the
 // student's saved answers into a single grading-ready list.
+// THEORY items expose the model answer + the student's typed answer.
 
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -45,13 +46,17 @@ export async function GET(
         type: p.type,
         text: p.text,
         image: p.image || "",
+        passage: p.passage || "", // A39-4
         marks: p.marks,
         theory: isTheory,
+        // student's response
         selectedIndex: a ? a.selectedIndex : -1,
         selectedOption: !isTheory && a && a.selectedIndex >= 0 ? (p.options[a.selectedIndex] ?? "") : "",
         answerText: a ? a.answerText : "",
+        // grading state
         marksAwarded: a ? a.marksAwarded : 0,
         graded: isTheory ? (attempt.theoryAwarded !== null && !!a) : a ? a.marksAwarded > 0 : false,
+        // teacher-only marking guide (THEORY)
         modelAnswer: isTheory ? (key[p.id]?.modelAnswer || "") : undefined,
       };
     });

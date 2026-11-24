@@ -1167,6 +1167,7 @@ model CbtQuestion {
   class        String  @default("")   // class name string; "" = any class
   type         CbtQuestionType @default(MCQ)
   text         String
+  passage      String  @default("")   // A39-4 - optional reading passage (comprehension): shown above the question
   image        String  @default("")   // optional image (future: image-based questions)
   options      Json            // ["2", "4", "6", "8"] - TRUE_FALSE uses ["True", "False"]
   correctIndex Int             // 0-based index into options

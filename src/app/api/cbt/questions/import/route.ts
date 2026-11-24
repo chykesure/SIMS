@@ -26,6 +26,7 @@ export async function POST(request: Request) {
         marks?: unknown;
         modelAnswer?: string;
         explanation?: string;
+        passage?: string; // A39-4 - reading passage (comprehension)
       }[];
     };
 
@@ -44,6 +45,7 @@ export async function POST(request: Request) {
       marks: number;
       modelAnswer: string; // A34 - THEORY marking guide
       explanation: string;
+      passage: string; // A39-4
       createdBy: string;
     }[] = [];
     const errors: string[] = [];
@@ -74,6 +76,7 @@ export async function POST(request: Request) {
           marks: Math.max(1, Math.min(100, Number(q?.marks) || 5)),
           modelAnswer,
           explanation: String(q?.explanation ?? "").trim(),
+          passage: String(q?.passage ?? "").trim(), // A39-4
           createdBy: userId,
         });
         return;
@@ -114,6 +117,7 @@ export async function POST(request: Request) {
         marks: Math.max(1, Math.min(100, Number(q?.marks) || 1)),
         modelAnswer: "",
         explanation: String(q?.explanation ?? "").trim(),
+        passage: String(q?.passage ?? "").trim(), // A39-4
         createdBy: userId,
       });
     });
@@ -150,9 +154,9 @@ export async function GET() {
     {
       ok: true,
       version: "IMPORT-A34",
-      accepts: ["MCQ", "TRUE_FALSE", "THEORY (with modelAnswer)"],
+      accepts: ["MCQ", "TRUE_FALSE", "THEORY (with modelAnswer)", "optional last column: passage"],
       message: "CBT question import endpoint live. Client must POST a JSON body.",
-      template: "question,type,A,B,C,D,correct,marks",
+      template: "question,type,A,B,C,D,correct,marks[,passage]",
     },
     { headers: { "cache-control": "no-store" } }
   );

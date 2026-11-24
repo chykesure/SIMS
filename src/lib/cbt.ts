@@ -49,6 +49,7 @@ export interface PaperItem {
   options: string[]; // THEORY -> [] (answered with typed text)
   marks: number;
   image?: string; // optional diagram / equation image (e.g. maths drawings)
+  passage?: string; // A39-4 - reading passage (comprehension): shown above the question
 }
 
 export type AnswerKey = Record<string, { correctIndex: number; marks: number; modelAnswer?: string }>;
@@ -67,7 +68,7 @@ export type AnswerKey = Record<string, { correctIndex: number; marks: number; mo
  */
 export function buildPaper(
   exam: CbtExam,
-  questions: { id: string; text: string; type: string; options: unknown; correctIndex: number; marks: number; image?: string; modelAnswer?: string }[]
+  questions: { id: string; text: string; type: string; options: unknown; correctIndex: number; marks: number; image?: string; modelAnswer?: string; passage?: string }[]
 ): { paper: PaperItem[]; answerKey: AnswerKey } {
   // Cast keeps this file compiling even before `prisma generate` picks up the
   // new theoryMode column - older clients just read undefined (= "typed").
@@ -112,6 +113,7 @@ export function buildPaper(
       options,
       marks: q.marks,
       image: q.image || undefined,
+      passage: q.passage || undefined, // A39-4
     });
     answerKey[q.id] = {
       correctIndex,
