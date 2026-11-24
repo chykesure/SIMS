@@ -156,6 +156,7 @@ model Tenant {
   cbtExamQuestions      CbtExamQuestion[]
   cbtAttempts           CbtAttempt[]
   cbtAnswers            CbtAnswer[]
+  cbtExamSittings       CbtExamSitting[]
   attendanceSessions    AttendanceSession[]
   attendanceRecords     AttendanceRecord[]
   uploadedFiles         UploadedFile[]
@@ -1200,6 +1201,7 @@ model CbtExam {
   startsAt         DateTime
   endsAt           DateTime
   status           CbtExamStatus @default(DRAFT)
+  releaseMode      String        @default("CLASS") // A39-1: CLASS = whole class shares startsAt/endsAt | INDIVIDUAL = only students with a CbtExamSitting see/start the exam, each in their own window
   assessmentType   String  @default("") // "", "CA1", "CA2", "CA3", "EXAM" - maps score into the matching ExamScore column (from School Settings CA Assessment)
   showResultToStudent Boolean @default(false) // when false, students never see their score - admin pushes to results instead
   theoryMode       String  @default("typed") // A31 Theory Paper Mode: "typed" = students type theory answers in the portal | "on_paper" = theory shown as a read-only paper display, answers written on physical answer sheets (zero printing)
@@ -1211,6 +1213,7 @@ model CbtExam {
   tenant    Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   questions CbtExamQuestion[]
   attempts  CbtAttempt[]
+  sittings  CbtExamSitting[]
 
   @@index([tenantId, session, term])
   @@index([tenantId, class])
@@ -1279,6 +1282,27 @@ model CbtAnswer {
 
   @@unique([attemptId, questionId])
   @@index([attemptId])
+}
+
+// A39-1 - individual exam release: one sitting per student per exam. When a
+// CbtExam is in INDIVIDUAL release mode, a student only sees (and can only
+// start) the exam inside their own sitting window; students without a
+// sitting never see the exam at all. CLASS mode ignores sittings entirely.
+model CbtExamSitting {
+  id        String   @id @default(cuid())
+  tenantId  String
+  examId    String
+  studentId String   // plain string like CbtAttempt.studentId (no relation)
+  startsAt  DateTime
+  endsAt    DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  exam   CbtExam @relation(fields: [examId], references: [id], onDelete: Cascade)
+
+  @@unique([examId, studentId])
+  @@index([tenantId, studentId])
 }
 
 // ==========================================

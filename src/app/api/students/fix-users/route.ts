@@ -57,6 +57,10 @@ export async function POST(request: Request) {
     }
 
     // Same admin-only guard as DELETE /api/students
+    // A39-1 - STUDENT and PARENT accounts were not on the block list before;
+    // a portal session carries a valid x-user-id, so they must be blocked
+    // explicitly (the list is deny-based on purpose - unusual admin role
+    // strings like "Proprietor" keep working).
     const actorId = request.headers.get("x-user-id") || "";
     const actor = actorId ? await db.user.findFirst({ where: { id: actorId, tenantId } }) : null;
     if (!actor) {
@@ -66,7 +70,7 @@ export async function POST(request: Request) {
       );
     }
     const actorRole = (actor.role || "").toUpperCase();
-    if (["TEACHER", "CLASS_TEACHER", "SUBJECT_TEACHER", "STAFF"].includes(actorRole)) {
+    if (["TEACHER", "CLASS_TEACHER", "SUBJECT_TEACHER", "STAFF", "STUDENT", "PARENT"].includes(actorRole)) {
       return NextResponse.json(
         { success: false, message: "Only the school admin can repair student logins." },
         { status: 403 }

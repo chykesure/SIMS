@@ -152,7 +152,7 @@ export async function PUT(
     if (!exam) return tag(notFoundResponse(why));
 
     const body = await request.json();
-    const { title, description, subject, class: klass, session, term, durationMinutes, questionCount, shuffleQuestions, shuffleOptions, attemptsAllowed, startsAt, endsAt, questionIds, status, assessmentType, showResultToStudent, theoryMode } = body;
+    const { title, description, subject, class: klass, session, term, durationMinutes, questionCount, shuffleQuestions, shuffleOptions, attemptsAllowed, startsAt, endsAt, questionIds, status, assessmentType, showResultToStudent, theoryMode, releaseMode } = body;
 
     const data: Record<string, unknown> = {};
 
@@ -168,7 +168,7 @@ export async function PUT(
     // --- Settings-only edit - ALWAYS allowed, even after submissions ---
     // Admins can retune the attempts limit or flip result visibility at any
     // point (e.g. give a student a second chance mid-exam window).
-    if (title === undefined && (attemptsAllowed !== undefined || showResultToStudent !== undefined)) {
+    if (title === undefined && (attemptsAllowed !== undefined || showResultToStudent !== undefined || releaseMode !== undefined)) {
       if (attemptsAllowed !== undefined) {
         const n = Number(attemptsAllowed);
         if (!Number.isInteger(n) || n < 1 || n > 10) {
@@ -178,6 +178,11 @@ export async function PUT(
       }
       if (showResultToStudent !== undefined) {
         data.showResultToStudent = !!showResultToStudent;
+      }
+      // A39-1 - release mode toggle from the Individual Release dialog (works
+      // even after submissions exist, same as the other settings-only edits).
+      if (releaseMode !== undefined) {
+        data.releaseMode = releaseMode === "INDIVIDUAL" ? "INDIVIDUAL" : "CLASS";
       }
     }
 

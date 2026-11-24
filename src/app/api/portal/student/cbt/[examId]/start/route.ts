@@ -50,8 +50,24 @@ export async function POST(
       return jsonError("This exam is not for your department's subjects", 403);
     }
 
-    if (now < exam.startsAt) return jsonError("This exam has not started yet", 403);
-    if (now > exam.endsAt) return jsonError("This exam window has closed", 403);
+    // A39-1 - individual release: INDIVIDUAL-mode exams resolve the exam
+    // window from the student's own sitting. A student without a sitting is
+    // not released this exam - even by pasting the direct link.
+    let effectiveStartsAt = exam.startsAt;
+    let effectiveEndsAt = exam.endsAt;
+    if ((exam as unknown as { releaseMode?: string }).releaseMode === "INDIVIDUAL") {
+      const sitting = await db.cbtExamSitting.findFirst({
+        where: { tenantId: student.tenantId, examId, studentId: student.id },
+      });
+      if (!sitting) {
+        return jsonError("This exam has not been released for you yet. Check your exam timetable or contact your school admin.", 403);
+      }
+      effectiveStartsAt = sitting.startsAt;
+      effectiveEndsAt = sitting.endsAt;
+    }
+
+    if (now < effectiveStartsAt) return jsonError("Your exam slot has not started yet. Check your exam timetable for your exact time.", 403);
+    if (now > effectiveEndsAt) return jsonError("Your exam slot has closed", 403);
 
     // Resume if there is an in-progress attempt - advance the pausable clock first
     const inProgress = await db.cbtAttempt.findFirst({
@@ -61,7 +77,8 @@ export async function POST(
     if (inProgress) {
       // Deducts the offline gap since the last confirmed ping; if the clock ran out
       // or the exam window closed while away, the attempt is auto-submitted here.
-      const tick = await tickAttempt(inProgress, exam.endsAt, now);
+      // A39-1 - the pausable clock is capped at the student's own slot end
+      const tick = await tickAttempt(inProgress, effectiveEndsAt, now);
       if (tick.expired) {
         return NextResponse.json({
           success: true,
@@ -96,7 +113,14 @@ export async function POST(
     if (paper.length === 0) return jsonError("This exam has no questions yet", 409);
 
     const totalMarks = paper.reduce((s, p) => s + p.marks, 0);
-    const remainingSeconds = exam.durationMinutes * 60;
+    // A39-1 - late start inside the slot: the clock is capped at the slot's
+    // end, so starting 30 minutes before Finish leaves 30 minutes, not the
+    // full exam duration.
+    const remainingSeconds = Math.min(
+      exam.durationMinutes * 60,
+      Math.floor((effectiveEndsAt.getTime() - now.getTime()) / 1000)
+    );
+    if (remainingSeconds <= 0) return jsonError("Your exam slot has closed", 403);
 
     const attempt = await db.cbtAttempt.create({
       data: {

@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
-  Plus, Pencil, Trash2, Rocket, Ban, Loader2, FileText, BarChart3, Eye, EyeOff, ChevronLeft, ChevronRight, Check, Info, Printer, Keyboard, PenLine, ListChecks,
+  Plus, Pencil, Trash2, Rocket, Ban, Loader2, FileText, BarChart3, Eye, EyeOff, ChevronLeft, ChevronRight, Check, Info, Printer, Keyboard, PenLine, ListChecks, CalendarClock,
 } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
@@ -37,6 +37,7 @@ import {
 import { examStatusMeta, formatDateTime, type SessionOption } from "@/components/cbt/cbt-view";
 import type { CbtQuestionRow } from "@/components/cbt/cbt-questions-tab";
 import { CbtExamPrint } from "@/components/cbt/cbt-exam-print";
+import { CbtSittingsDialog } from "@/components/cbt/cbt-sittings";
 
 export interface CbtExamRow {
   id: string;
@@ -54,6 +55,7 @@ export interface CbtExamRow {
   attemptsAllowed: number;
   showResultToStudent: boolean;
   theoryMode: string; // A31: "typed" | "on_paper"
+  releaseMode: string; // A39-1: "CLASS" | "INDIVIDUAL"
   startsAt: string;
   endsAt: string;
   status: "DRAFT" | "PUBLISHED" | "CLOSED";
@@ -164,6 +166,8 @@ export function ExamsTab({
   const [deleteTarget, setDeleteTarget] = useState<CbtExamRow | null>(null);
   // A27 - printable review copy (question paper + optional answer key)
   const [printExam, setPrintExam] = useState<CbtExamRow | null>(null);
+  // A39-1 - individual release dialog (per-student sittings)
+  const [sittingsExam, setSittingsExam] = useState<CbtExamRow | null>(null);
 
   const loadExams = useCallback(async () => {
     setLoading(true);
@@ -535,6 +539,11 @@ export function ExamsTab({
                                 <PenLine className="mr-0.5 size-2.5" /> theory on paper
                               </Badge>
                             )}
+                            {exam.releaseMode === "INDIVIDUAL" && (
+                              <Badge variant="outline" className="shrink-0 border-amber-200 bg-amber-50 px-1.5 text-[10px] text-amber-700" title="Individual release - only students with a sitting see this exam, each in their own window">
+                                <CalendarClock className="mr-0.5 size-2.5" /> individual
+                              </Badge>
+                            )}
                           </div>
                           <p className="text-xs text-muted-foreground">
                             {exam.subject} | {exam.class} | {exam.durationMinutes}min
@@ -564,6 +573,13 @@ export function ExamsTab({
                                 <BarChart3 className="size-3.5" />
                               </Button>
                             )}
+                            <Button
+                              variant="ghost" size="icon" className="size-8"
+                              title="Individual release (per-student sittings)"
+                              onClick={() => setSittingsExam(exam)}
+                            >
+                              <CalendarClock className="size-3.5" />
+                            </Button>
                             {exam.status !== "CLOSED" && (
                               <Button
                                 variant="ghost" size="icon" className="size-8"
@@ -772,11 +788,10 @@ export function ExamsTab({
                       type="button"
                       disabled={limitedEdit}
                       onClick={() => setForm((f) => ({ ...f, theoryMode: "typed" }))}
-                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
-                        form.theoryMode !== "on_paper"
-                          ? "border-indigo-300 bg-white ring-1 ring-indigo-200"
-                          : "border-border bg-white/60 hover:bg-muted/40"
-                      }`}
+                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${form.theoryMode !== "on_paper"
+                        ? "border-indigo-300 bg-white ring-1 ring-indigo-200"
+                        : "border-border bg-white/60 hover:bg-muted/40"
+                        }`}
                     >
                       <Keyboard className="mt-0.5 size-4 shrink-0 text-indigo-600" />
                       <span className="min-w-0">
@@ -791,11 +806,10 @@ export function ExamsTab({
                       type="button"
                       disabled={limitedEdit}
                       onClick={() => setForm((f) => ({ ...f, theoryMode: "on_paper" }))}
-                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
-                        form.theoryMode === "on_paper"
-                          ? "border-violet-300 bg-white ring-1 ring-violet-200"
-                          : "border-border bg-white/60 hover:bg-muted/40"
-                      }`}
+                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${form.theoryMode === "on_paper"
+                        ? "border-violet-300 bg-white ring-1 ring-violet-200"
+                        : "border-border bg-white/60 hover:bg-muted/40"
+                        }`}
                     >
                       <PenLine className="mt-0.5 size-4 shrink-0 text-violet-600" />
                       <span className="min-w-0">
@@ -963,6 +977,14 @@ export function ExamsTab({
       {printExam && (
         <CbtExamPrint examId={printExam.id} onClose={() => setPrintExam(null)} />
       )}
+
+      {/* A39-1 - individual release (per-student sittings) */}
+      <CbtSittingsDialog
+        exam={sittingsExam}
+        open={!!sittingsExam}
+        onClose={() => setSittingsExam(null)}
+        onChanged={loadExams}
+      />
     </div>
   );
 }
