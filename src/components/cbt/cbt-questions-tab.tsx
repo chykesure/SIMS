@@ -73,7 +73,6 @@ interface ParsedQuestion {
   modelAnswer?: string; // A34 - THEORY marking guide (AI generation)
   explanation: string;
   passage?: string; // A39-4 - reading passage (comprehension)
-  diagram?: string;
 }
 // Minimal CSV parser - supports quoted fields and escaped quotes ("")
 function parseCsv(text: string, delim: string): string[][] {
@@ -154,12 +153,57 @@ function parseQuestions(raw: string): { questions: ParsedQuestion[]; errors: str
   const delimName = delim === "\t" ? "Tab" : delim === ";" ? ";" : ",";
   const rows = parseCsv(cleaned, delim);
 
+  // A39-5 - two formats, detected from the first row's header cell:
+  //   (1) question first: question,type,A,B,C,D,correct,marks[,passage]
+  //   (2) passage first:  passage,question,type,A,B,C,D,correct,marks - the
+  //       passage is typed ONCE on the first question's row; the rows below
+  //       with an EMPTY passage cell belong to that passage; NONE ends it.
+  const firstHeader = (rows[0]?.[0] || "").trim().toLowerCase();
+  const passageFirst = firstHeader === "passage" || firstHeader === "passage text";
+  let currentPassage = "";
+
   rows.forEach((cols, i) => {
     const row = i + 1;
     // Skip a header row (only when the first cell is a header word - a real
     // data row may legitimately have MCQ/TF in column 2)
     const first = (cols[0] || "").trim().toLowerCase();
-    if (i === 0 && (first === "question" || first === "question text" || first === "text")) return;
+    if (i === 0 && (["question", "question text", "text"].includes(first) || passageFirst)) return;
+
+    // A39-5 - passage-first rows: passage,question,type,A,B,C,D,correct,marks
+    if (passageFirst) {
+      const pcell = (cols[0] || "").trim();
+      const plow = pcell.toLowerCase();
+      if (plow === "none" || plow === "-") currentPassage = "";
+      else if (pcell) currentPassage = pcell;
+      const passage = plow === "none" || plow === "-" ? "" : currentPassage;
+
+      const text = (cols[1] || "").trim();
+      if (!text) { errors.push(`Row ${row}: empty question`); return; }
+
+      const hasType = looksLikeTypeToken(cols[2] || "");
+      const type = hasType ? parseType(cols[2]) : "MCQ";
+      const base = hasType ? 3 : 2; // first option cell (3 with type column, 2 without)
+      const marks = Math.max(1, Math.min(100, parseInt((cols[base + 5] || "1").trim(), 10) || 1));
+
+      if (type === "TRUE_FALSE") {
+        const tfCell = [cols[base + 4], ...cols.slice(2)]
+          .map((c) => (c || "").trim().toUpperCase())
+          .find((c) => [...TF_ANSWERS_ANY, "A", "B"].includes(c));
+        const correctIndex = tfCell === "FALSE" || tfCell === "F" || tfCell === "B" ? 1 : 0;
+        questions.push({ text, type, options: [...TRUE_FALSE_OPTIONS], correctIndex, marks, explanation: "", passage });
+        return;
+      }
+
+      const options = [cols[base], cols[base + 1], cols[base + 2], cols[base + 3]].map((c) => (c || "").trim()).filter(Boolean);
+      const correctIndex = parseCorrect(cols[base + 4] || "", type);
+      if (options.length < 2) {
+        errors.push(`Row ${row}: needs at least 2 options (passage-first format: passage,question,type,A,B,C,D,correct,marks - "${delimName}" separator detected)`);
+        return;
+      }
+      if (correctIndex < 0 || correctIndex >= options.length) { errors.push(`Row ${row}: correct option must be A-${String.fromCharCode(64 + options.length)}`); return; }
+      questions.push({ text, type, options, correctIndex, marks, explanation: "", passage });
+      return;
+    }
 
     const text = (cols[0] || "").trim();
     if (!text) { errors.push(`Row ${row}: empty question`); return; }
@@ -217,6 +261,16 @@ const TEMPLATE_CSV = `question,type,A,B,C,D,correct,marks,passage
 "Why did the tortoise cross the road?",MCQ,Food,Water,Shelter,Fun,C,2,"Read the passage, then choose the best option."
 `;
 
+// A39-5 - passage-first template: type the passage ONCE on the first question's
+// row; every row below with an EMPTY passage cell belongs to that passage.
+// NONE in the passage cell ends the passage - the rows after it are normal.
+const TEMPLATE_CSV_PASSAGE_FIRST = `passage,question,type,A,B,C,D,correct,marks
+"The tortoise walked to the river every morning. One day he met a fish that could grant wishes.","Where did the tortoise walk to?",MCQ,River,Market,School,Farm,A,2
+,"What did the tortoise see?",MCQ,A fish,A bird,A goat,A man,A,1
+,"The tortoise met a fish that could grant wishes.",TF,,,,,True,1
+NONE,"What is 2 + 2?",MCQ,3,4,5,6,B,1
+`;
+
 export function QuestionsTab({ subjects, classes }: { subjects: string[]; classes: string[] }) {
   const [questions, setQuestions] = useState<CbtQuestionRow[]>([]);
   const [stats, setStats] = useState({ total: 0, mcqCount: 0, tfCount: 0, theoryCount: 0 });
@@ -260,9 +314,6 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
   const [genTopic, setGenTopic] = useState("");
   const [genDifficulty, setGenDifficulty] = useState("Medium");
   const [genCount, setGenCount] = useState("10");
-  const [genObjCount, setGenObjCount] = useState("10"); // A36 - custom Section A count ("both" mode)
-  const [genTheoryCount, setGenTheoryCount] = useState("5"); // A36 - custom Section B count ("both" mode)
-  const [genDiagrams, setGenDiagrams] = useState("none"); // A36 - none | objective | theory | both
   const [generating, setGenerating] = useState(false);
   const [genStatus, setGenStatus] = useState("");
   const [genResults, setGenResults] = useState<(ParsedQuestion & { selected: boolean })[]>([]);
@@ -529,12 +580,12 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
     if (importFileRef.current) importFileRef.current.value = "";
   };
 
-  const downloadTemplate = () => {
-    const blob = new Blob([TEMPLATE_CSV], { type: "text/csv;charset=utf-8" });
+  const downloadTemplate = (passageFirst: boolean) => {
+    const blob = new Blob([passageFirst ? TEMPLATE_CSV_PASSAGE_FIRST : TEMPLATE_CSV], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "cbt-questions-template.csv";
+    a.download = passageFirst ? "cbt-questions-template-passage-first.csv" : "cbt-questions-template.csv";
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -604,15 +655,8 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
       // A30-B2 - no topics typed: the server fills them from the Scheme of Work
       toast.info("Topics left empty - the AI will generate from your Scheme of Work for this subject & class");
     }
-    // A36 - "both" mode: the teacher picks the EXACT objective + theory counts
-    const objN = parseInt(genObjCount, 10) || 0;
-    const thN = parseInt(genTheoryCount, 10) || 0;
-    const n = genQType === "both" ? objN + thN : parseInt(genCount, 10) || 10;
-    if (n < 1) {
-      toast.error(genQType === "both" ? "Enter how many objective and/or theory questions you want" : "Pick how many questions to generate");
-      return;
-    }
     setGenerating(true);
+    const n = parseInt(genCount, 10) || 10;
     const batches = Math.max(1, Math.ceil(n / 10));
     setGenStatus(
       n > 10
@@ -629,10 +673,8 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
           class: genClass === "all" ? "" : genClass,
           topic: genTopic,
           difficulty: genDifficulty,
-          count: n,
-          qType: genQType, // A35 - "both" | "objective" | "theory"
-          ...(genQType === "both" ? { objCount: objN, theoryCount: thN } : {}), // A36 - custom split
-          diagrams: genDiagrams, // A36 - diagram-based questions
+          count: parseInt(genCount, 10) || 10,
+          qType: genQType, // A34 - "objective" | "theory"
         }),
       });
       const json = await res.json();
@@ -645,33 +687,30 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
         marks?: number;
         modelAnswer?: string;
         explanation?: string;
-        diagram?: string; // A36 - description of the diagram to draw
       }[];
       // A34 - map both shapes: MCQ (options + correctIndex) and THEORY (modelAnswer + marks)
       setGenResults(questions.map((q) => (
         q.type === "THEORY"
           ? {
-            text: q.text,
-            type: "THEORY" as const,
-            options: [],
-            correctIndex: -1,
-            marks: Math.max(1, Math.min(100, Number(q.marks) || 5)),
-            modelAnswer: q.modelAnswer || "",
-            explanation: "",
-            diagram: q.diagram || "", // A36
-            selected: true,
-          }
+              text: q.text,
+              type: "THEORY" as const,
+              options: [],
+              correctIndex: -1,
+              marks: Math.max(1, Math.min(100, Number(q.marks) || 5)),
+              modelAnswer: q.modelAnswer || "",
+              explanation: "",
+              selected: true,
+            }
           : {
-            text: q.text,
-            type: "MCQ" as const,
-            options: q.options || [],
-            correctIndex: Number.isInteger(q.correctIndex) ? Number(q.correctIndex) : 0,
-            marks: 1,
-            modelAnswer: "",
-            explanation: q.explanation || "",
-            diagram: q.diagram || "", // A36
-            selected: true,
-          }
+              text: q.text,
+              type: "MCQ" as const,
+              options: q.options || [],
+              correctIndex: Number.isInteger(q.correctIndex) ? Number(q.correctIndex) : 0,
+              marks: 1,
+              modelAnswer: "",
+              explanation: q.explanation || "",
+              selected: true,
+            }
       )));
       setGenEditIdx(null);
       setGenRemaining(typeof json.data?.remaining === "number" ? json.data.remaining : null);
@@ -756,7 +795,8 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
     <div className="space-y-4">
       {/* Stats + filters row */}
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="outline" className="gap-1 px-2.5 py-1">          <FileQuestion className="size-3.5" /> {stats.total} total
+        <Badge variant="outline" className="gap-1 px-2.5 py-1">
+          <FileQuestion className="size-3.5" /> {stats.total} total
         </Badge>
         <Badge variant="outline" className="px-2.5 py-1">{stats.mcqCount} MCQ</Badge>
         <Badge variant="outline" className="px-2.5 py-1">{stats.tfCount} True/False</Badge>
@@ -1128,7 +1168,7 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
               </Select>
               {genQType === "both" && (
                 <p className="text-xs text-muted-foreground">
-                  One click builds a full paper: type the EXACT number of objective (Section A) and theory (Section B) questions you want below. Edit any question before saving.
+                  One click builds a full paper: about 60% objective (Section A) + 40% theory (Section B). Edit any question below before saving.
                 </p>
               )}
             </div>
@@ -1194,55 +1234,15 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                   </SelectContent>
                 </Select>
               </div>
-              {genQType === "both" ? (
-                <>
-                  {/* A36 - teacher-defined split: exact objective + theory counts */}
-                  <div className="space-y-1.5">
-                    <Label>Objective count (Section A)</Label>
-                    <Input
-                      type="number" min={0} max={70} value={genObjCount}
-                      onChange={(e) => setGenObjCount(e.target.value)}
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>Theory count (Section B)</Label>
-                    <Input
-                      type="number" min={0} max={70} value={genTheoryCount}
-                      onChange={(e) => setGenTheoryCount(e.target.value)}
-                    />
-                    <p className="text-[11px] text-muted-foreground">Total (objective + theory) is capped at 70 per batch.</p>
-                  </div>
-                </>
-              ) : (
-                <div className="space-y-1.5">
-                  <Label>How many</Label>
-                  <Select value={genCount} onValueChange={setGenCount}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      {["5", "10", "15", "20", "30", "40", "50", "60", "70"].map((n) => <SelectItem key={n} value={n}>{n} questions</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-            </div>
-
-            {/* A36 - diagram-based questions (AI describes the diagram, teacher attaches the image) */}
-            <div className="space-y-1.5">
-              <Label>Diagram questions</Label>
-              <Select value={genDiagrams} onValueChange={setGenDiagrams}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No diagrams - plain questions only</SelectItem>
-                  <SelectItem value="objective">Some diagrams in OBJECTIVE questions</SelectItem>
-                  <SelectItem value="theory">Some diagrams in THEORY questions</SelectItem>
-                  <SelectItem value="both">Some diagrams in BOTH objective &amp; theory</SelectItem>
-                </SelectContent>
-              </Select>
-              {genDiagrams !== "none" && (
-                <p className="text-xs text-muted-foreground">
-                  The AI writes some questions that depend on a diagram ("The diagram below shows ...") and describes exactly what to draw. Each one gets a "Diagram needed" note - review it, save, then attach the real image on the question (Edit -&gt; image) and it prints on the paper automatically.
-                </p>
-              )}
+              <div className="space-y-1.5">
+                <Label>How many</Label>
+                <Select value={genCount} onValueChange={setGenCount}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {["5", "10", "15", "20", "30", "40", "50", "60", "70"].map((n) => <SelectItem key={n} value={n}>{n} questions</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
 
             {generating && (
@@ -1272,17 +1272,11 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                             <Label className="text-xs">Question text</Label>
                             <Textarea rows={3} value={q.text} onChange={(e) => updateGenQuestion(i, { text: e.target.value })} />
                           </div>
-                          {q.diagram ? (
-                            <div className="space-y-1">
-                              <Label className="text-xs">Diagram to draw (attach the image after saving)</Label>
-                              <Textarea rows={2} value={q.diagram} onChange={(e) => updateGenQuestion(i, { diagram: e.target.value })} />
-                            </div>
-                          ) : null}
                           {q.type === "THEORY" ? (
                             <>
                               <div className="space-y-1">
-                                <Label className="text-xs">Marking guide / expected answer</Label>
-                                <Textarea rows={3} value={q.modelAnswer || ""} onChange={(e) => updateGenQuestion(i, { modelAnswer: e.target.value })} />
+                              <Label className="text-xs">Marking guide / expected answer</Label>
+                              <Textarea rows={3} value={q.modelAnswer || ""} onChange={(e) => updateGenQuestion(i, { modelAnswer: e.target.value })} />
                               </div>
                               <div className="flex items-center gap-2">
                                 <Label className="text-xs">Marks</Label>
@@ -1333,11 +1327,6 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                               {q.explanation ? <p className="mt-1 pl-6 text-xs italic text-muted-foreground">{q.explanation}</p> : null}
                             </>
                           )}
-                          {q.diagram ? (
-                            <p className="mt-1 pl-6 text-xs text-amber-700">
-                              <span className="font-semibold">Diagram needed:</span> {q.diagram} - attach the image on the question after saving
-                            </p>
-                          ) : null}
                           <div className="mt-1 pl-6">
                             <Button type="button" variant="ghost" size="sm" className="h-6 gap-1 px-2 text-xs" onClick={() => setGenEditIdx(genEditIdx === i ? null : i)}>
                               <Pencil className="size-3" /> Edit
@@ -1415,13 +1404,16 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                 className="hidden"
                 onChange={handleImportFile}
               />
-              <Button variant="ghost" size="sm" onClick={downloadTemplate}>
+              <Button variant="ghost" size="sm" onClick={() => downloadTemplate(false)}>
                 <FileDown className="size-3.5" /> Download template
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => downloadTemplate(true)}>
+                <FileDown className="size-3.5" /> Passage-first template
               </Button>
             </div>
 
             <div className="space-y-1.5">
-              <Label>Or paste rows (question, type, A, B, C, D, correct, marks, passage)</Label>
+              <Label>Or paste rows (question first OR passage first - both formats are auto-detected)</Label>
               <Textarea
                 rows={8}
                 value={importText}
@@ -1430,7 +1422,10 @@ export function QuestionsTab({ subjects, classes }: { subjects: string[]; classe
                 placeholder={'What is 2 + 2?,MCQ,3,4,5,6,B,1\nThe sun is a star.,TF,,,,,True,1'}
               />
               <p className="text-xs text-muted-foreground">
-                  Columns: question, type (MCQ/TF), options A-D, correct (A/B/C/D or True/False), marks (default 1), passage (optional last column - the reading passage, quote it if it contains commas; line breaks are kept). The type column is optional - question,A,B,C,D,correct also works, and True/False-only rows import as TF. Separators comma, semicolon and Tab are auto-detected.
+                Format 1 (question first): question, type (MCQ/TF), options A-D, correct (A/B/C/D or True/False), marks, passage (optional last column - quote it if it contains commas; line breaks are kept). The type column is optional - question,A,B,C,D,correct also works, and True/False-only rows import as TF.
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Format 2 (passage first): passage, question, type, A, B, C, D, correct, marks. Type the passage ONCE on the first question row - the questions below with an empty passage cell belong to it. Type NONE in the passage cell to end the passage and continue normal questions. Keep the header row - the importer uses it to detect the format. Separators comma, semicolon and Tab are auto-detected.
               </p>
             </div>
 
