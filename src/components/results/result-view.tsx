@@ -730,6 +730,11 @@ export default function ResultView() {
   const [mergeTarget, setMergeTarget] = useState("teacher");
   const [mergeOnlyEmpty, setMergeOnlyEmpty] = useState(true);
 
+  /* School remark bank (Settings -> Remarks): rows saved WITHOUT a student
+     name act as the standard remark list shown in the dropdowns */
+  const [teacherBank, setTeacherBank] = useState<string[]>([]);
+  const [principalBank, setPrincipalBank] = useState<string[]>([]);
+
   /* ===== TERM INFO (dates power the attendance line on the sheet) ===== */
   const [termDaysOpened, setTermDaysOpened] = useState("");
   const [termOpenDate, setTermOpenDate] = useState("");
@@ -865,6 +870,13 @@ export default function ResultView() {
     setRemarksRows((rows) => rows.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
   }
 
+  /* Dropdown options for a remark cell = school remark bank + every value
+     already typed or saved in this class, so the current text always shows */
+  function remarkOptionsFor(field: "teacherRemark" | "principalRemark"): string[] {
+    const bank = field === "teacherRemark" ? teacherBank : principalBank;
+    return [...new Set([...bank, ...remarksRows.map((r) => r[field]).filter((v) => v.trim())])];
+  }
+
   /* Replace {name} / {firstname} tokens with this student's name */
   function mergePreview(name: string, text: string): string {
     const first = name.trim().split(/\s+/)[0] || name;
@@ -879,7 +891,16 @@ export default function ResultView() {
     setRemarksLoading(true);
     try {
       const params = new URLSearchParams({ session: selectedSession, term: selectedTerm, class: selectedClass });
-      const res = await fetch(`/api/results/remarks?${params}`);
+      const [res, tbRes, pbRes] = await Promise.all([
+        fetch(`/api/results/remarks?${params}`),
+        fetch("/api/settings?type=teacher-remarks"),
+        fetch("/api/settings?type=principal-remarks"),
+      ]);
+      /* Bank entries = remark rows without a student name (generic templates) */
+      const extractBank = (rows: { remark?: string; studentName?: string }[]) =>
+        [...new Set(rows.filter((r) => !r.studentName && r.remark?.trim()).map((r) => (r.remark || "").trim()))];
+      if (tbRes.ok) setTeacherBank(extractBank(await tbRes.json()));
+      if (pbRes.ok) setPrincipalBank(extractBank(await pbRes.json()));
       const json = await res.json();
       if (json.success) {
         setRemarksRows(json.data.students);
@@ -2169,6 +2190,7 @@ export default function ResultView() {
 
           <p className="-mt-1 text-xs text-muted-foreground">
             {selectedSession} &middot; {selectedClass} &middot; {selectedTerm} &mdash; remarks saved here appear on the printed report card.
+            The dropdown above each box lists your school remark bank (Settings &rarr; Remarks); you can also type freely in the box.
           </p>
 
           {/* Term info: dates power the attendance line on the printed sheet */}
@@ -2250,22 +2272,66 @@ export default function ResultView() {
                             {row.regNo && <div className="text-[11px] text-muted-foreground">{row.regNo}</div>}
                           </TableCell>
                           <TableCell>
-                            <Textarea
-                              rows={2}
-                              className="min-w-[220px] text-sm"
-                              value={row.teacherRemark}
-                              onChange={(e) => updateRemarksRow(row.id, "teacherRemark", e.target.value)}
-                              placeholder="e.g. A brilliant performance this term."
-                            />
+                            <div className="space-y-1">
+                              <Select
+                                value={row.teacherRemark || undefined}
+                                onValueChange={(v) => updateRemarksRow(row.id, "teacherRemark", v)}
+                              >
+                                <SelectTrigger className="h-8 overflow-hidden text-xs">
+                                  <SelectValue placeholder="Pick from school remark list..." />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {remarkOptionsFor("teacherRemark").length === 0 && (
+                                    <SelectItem value="__none" disabled>
+                                      No remarks in school list yet
+                                    </SelectItem>
+                                  )}
+                                  {remarkOptionsFor("teacherRemark").map((opt, oi) => (
+                                    <SelectItem key={oi} value={opt}>
+                                      {opt}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                              <Textarea
+                                rows={2}
+                                className="min-w-[220px] text-sm"
+                                value={row.teacherRemark}
+                                onChange={(e) => updateRemarksRow(row.id, "teacherRemark", e.target.value)}
+                                placeholder="...or type a custom remark"
+                              />
+                            </div>
                           </TableCell>
                           <TableCell>
-                            <Textarea
-                              rows={2}
-                              className="min-w-[220px] text-sm"
-                              value={row.principalRemark}
-                              onChange={(e) => updateRemarksRow(row.id, "principalRemark", e.target.value)}
-                              placeholder="Principal's comment..."
-                            />
+                            <div className="space-y-1">
+                              <Select
+                                value={row.principalRemark || undefined}
+                                onValueChange={(v) => updateRemarksRow(row.id, "principalRemark", v)}
+                              >
+                                <SelectTrigger className="h-8 overflow-hidden text-xs">
+                                  <SelectValue placeholder="Pick from school comment list..." />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {remarkOptionsFor("principalRemark").length === 0 && (
+                                    <SelectItem value="__none" disabled>
+                                      No comments in school list yet
+                                    </SelectItem>
+                                  )}
+                                  {remarkOptionsFor("principalRemark").map((opt, oi) => (
+                                    <SelectItem key={oi} value={opt}>
+                                      {opt}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                              <Textarea
+                                rows={2}
+                                className="min-w-[220px] text-sm"
+                                value={row.principalRemark}
+                                onChange={(e) => updateRemarksRow(row.id, "principalRemark", e.target.value)}
+                                placeholder="...or type a custom comment"
+                              />
+                            </div>
                           </TableCell>
                         </TableRow>
                       ))}

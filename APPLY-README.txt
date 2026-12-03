@@ -1,47 +1,61 @@
-CHYKSYS CUMULATIVE UPDATE - A39-4 + A39-5 + A40 (16 files)
-==========================================================
+CHYKSYS A41 FIX BATCH - REMARK DROPDOWNS + PLAN LIMITS THAT REACH SCHOOLS
+=========================================================================
+2 files replaced. No database push needed. No new files.
 
-This zip contains full replacement files with the SAME folder layout as your
-project. Extracting it over your project root updates everything in one move.
-
-WHAT THIS ZIP CONTAINS
-----------------------
-A39-4  Passage/article support for CBT questions (runner, print paper,
-       teacher grading view, fixed submit route).
-A39-5  Passage-first CSV bulk import (question bank page).
-A40    Teacher report-card remarks + mail-merge + bulk remark entry,
-       attendance on the printed report sheet, delete buttons removed
-       from the teacher portal, student dashboard "Latest Scores" removed,
-       and plan limits on teachers/users made EFFECTIVE.
+WHAT IS FIXED
+-------------
+1. Report Card Remarks dialog - the Teacher's remark and Principal's
+   comment cells now have a DROPDOWN on top of each box, exactly like the
+   old Exams page comments panel:
+   - The dropdown lists your school remark bank (the standard remarks saved
+     in Settings -> Remarks) AND any remark already typed or saved in that
+     class, so saved data always shows up.
+   - The box underneath is still editable for custom remarks.
+   - Mail-merge and "Save all remarks" work exactly as before.
+2. Plan limits now reach schools already on the plan: when you edit a plan
+   in the dev dashboard (especially Number of users / Max staff), the new
+   limits are pushed immediately to every school currently on that plan.
+   The success message now tells you how many schools were updated, e.g.
+   "Plan "Basic" updated successfully. 5 school(s) on this plan now use
+   the new limits."
+   This covers both the staff limit and the student limit. The usage bar
+   on each school's Subscription page and dashboard updates automatically
+   because those pages read the same stored limit.
 
 HOW TO APPLY - OPTION 1 (PowerShell, one command)
 -------------------------------------------------
-Right-click the Start button, choose "Terminal" or "PowerShell", paste:
+Save the zip anywhere, then in PowerShell:
 
-  Expand-Archive -Path "$HOME\Downloads\chyksys-update-A39-4-to-A40.zip" -DestinationPath "C:\Users\Pascal\Documents\mypro\schooldesk-clean" -Force
+  Expand-Archive -Path "C:\path\to\chyksys-update-A41.zip" -DestinationPath "C:\Users\Pascal\Documents\mypro\schooldesk-clean" -Force
 
-(Adjust the download path if your browser saved the zip elsewhere.
--Force makes it overwrite the existing files without asking.)
+(The same drag-into-terminal trick works: type Expand-Archive -Path " then
+drag the zip in, close the quote, add the rest.)
 
 HOW TO APPLY - OPTION 2 (Windows Explorer)
 ------------------------------------------
-1. Right-click the zip -> Extract All...
-2. When asked where, browse to:
-   C:\Users\Pascal\Documents\mypro\schooldesk-clean
-3. Tick "Do this for all files" and choose "Replace the files in the
-   destination".
-The two new folders (api/results/remarks and api/results/attendance) are
-created automatically for you.
+Right-click the zip -> Extract All... -> Change destination to
+C:\Users\Pascal\Documents\mypro\schooldesk-clean -> Replace the files in
+the destination.
 
-AFTER EXTRACTING
-----------------
-1. This README file (APPLY-README.txt) lands in your project root - you can
-   delete it after extracting.
-2. VSCode picks up the changes automatically; if your dev server was
-   running, stop it and run "npm run dev" again.
-3. Verify with:  npx tsc --noEmit
-   -> must show ONLY the 7 known budgets errors (2 in budgets/route.ts,
-      5 in budget-view.tsx). Zero new errors.
-4. No database push is needed for A39-5 / A40. If you have not yet done the
-   A39-4 production push (CbtQuestion.passage + CbtExamSitting/releaseMode),
-   run that against the Supabase port-6543 pooler URL BEFORE deploying.
+FILES REPLACED
+--------------
+  src/app/api/dev/plan-config/route.ts   <- a41-api-dev-plan-config-route.ts
+  src/components/results/result-view.tsx <- a41-result-view.tsx
+(The a41- names are only the download names - do not create new files with
+those names. Delete APPLY-README.txt from your project root after extracting.)
+
+VERIFY AFTER APPLYING
+---------------------
+  npx tsc --noEmit
+  -> must show ONLY the 7 known budgets errors (2 in budgets/route.ts,
+     5 in budget-view.tsx). Zero new errors.
+
+QUICK TEST
+----------
+1. Dev dashboard -> edit a plan's max staff (e.g. 3 -> 10) -> Save.
+   The toast must say "...N school(s) on this plan now use the new limits."
+2. Log into a school on that plan -> Teachers page -> the limit message and
+   the Subscription page usage bar must show the NEW number.
+3. Results page -> Report Card Remarks -> each remark cell has a dropdown;
+   picking an entry fills the box; typed text and Save all remarks work;
+   the printed card still shows the remark.

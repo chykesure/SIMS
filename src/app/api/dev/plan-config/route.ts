@@ -171,22 +171,29 @@ export async function PUT(request: Request) {
       );
     }
 
-    // Check plan exists
+    // Check plan exists (and grab its key + current limits for tenant sync)
     const existing = await db.$queryRawUnsafe(
-      `SELECT "id" FROM "SubscriptionPlan" WHERE "id" = $1`,
+      `SELECT "id", "planKey", "maxUsers", "maxStudents" FROM "SubscriptionPlan" WHERE "id" = $1`,
       planId
     );
-    if (!(existing as Record<string, unknown>[]).length) {
+    const existingRow = (existing as Record<string, unknown>[])[0];
+    if (!existingRow) {
       return NextResponse.json(
         { success: false, message: "Plan not found." },
         { status: 404 }
       );
     }
+    const planKey = existingRow.planKey as string;
 
     // ── Build SET clauses using raw SQL ──
     const setClauses: string[] = [];
     const params: unknown[] = [];
     let i = 1;
+
+    // New limit values - remembered so they can be pushed to every school
+    // currently on this plan (see tenant sync after the UPDATE below).
+    let newMaxUsers: number | null = null;
+    let newMaxStudents: number | null = null;
 
     if (updates.name !== undefined) {
       if (typeof updates.name !== "string" || updates.name.trim().length === 0) {
@@ -249,6 +256,7 @@ export async function PUT(request: Request) {
       }
       setClauses.push(`"maxStudents" = $${i++}`);
       params.push(val);
+      newMaxStudents = val;
     }
 
     if (updates.maxUsers !== undefined) {
@@ -258,6 +266,7 @@ export async function PUT(request: Request) {
       }
       setClauses.push(`"maxUsers" = $${i++}`);
       params.push(val);
+      newMaxUsers = val;
     }
 
     if (updates.features !== undefined) {
@@ -290,6 +299,34 @@ export async function PUT(request: Request) {
 
     await db.$executeRawUnsafe(sql, ...params);
 
+    // ── Push new limits to every school currently on this plan ──
+    // Each school keeps a limit snapshot (Tenant.maxUsers / maxStudents)
+    // taken when it was approved. Without this sync, editing a plan here
+    // never affected schools already subscribed to it.
+    let schoolsUpdated = 0;
+    if (newMaxUsers !== null || newMaxStudents !== null) {
+      const syncSets: string[] = [];
+      const syncParams: unknown[] = [];
+      let n = 1;
+      if (newMaxStudents !== null) {
+        syncSets.push(`"maxStudents" = $${n++}`);
+        syncParams.push(newMaxStudents);
+      }
+      if (newMaxUsers !== null) {
+        syncSets.push(`"maxUsers" = $${n++}`);
+        syncParams.push(newMaxUsers);
+      }
+      syncParams.push(planKey);
+      try {
+        schoolsUpdated = await db.$executeRawUnsafe(
+          `UPDATE "Tenant" SET ${syncSets.join(", ")}, "updatedAt" = NOW() WHERE LOWER("plan") = LOWER($${n})`,
+          ...syncParams
+        );
+      } catch (syncError) {
+        console.error("Tenant limit sync failed:", syncError);
+      }
+    }
+
     // Fetch updated row using raw SQL
     const rows = await db.$queryRawUnsafe(
       `SELECT * FROM "SubscriptionPlan" WHERE "id" = $1`,
@@ -299,7 +336,12 @@ export async function PUT(request: Request) {
 
     return NextResponse.json({
       success: true,
-      message: `Plan "${plan.name}" updated successfully.`,
+      message:
+        `Plan "${plan.name}" updated successfully.` +
+        (schoolsUpdated > 0
+          ? ` ${schoolsUpdated} school(s) on this plan now use the new limits.`
+          : ""),
+      schoolsUpdated,
       plan: {
         ...plan,
         features: JSON.parse((plan.features as string) || "[]"),
