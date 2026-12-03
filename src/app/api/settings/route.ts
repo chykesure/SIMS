@@ -116,6 +116,40 @@ export async function POST(request: Request) {
             { status: 400 }
           );
         }
+        // Per-student remark (session + term + studentName all given):
+        // upsert by context so changing the remark UPDATES the student's row
+        // instead of stacking duplicates; finders elsewhere take the newest
+        // row, which made old texts resurface unpredictably.
+        if (session && term && studentName) {
+          const existing = await db.teacherRemark.findFirst({
+            where: {
+              tenantId,
+              session,
+              term,
+              studentName,
+            },
+            orderBy: { createdAt: "desc" },
+          });
+          if (existing) {
+            const updated = await db.teacherRemark.update({
+              where: { id: existing.id },
+              data: { remark: remark.trim() },
+            });
+            return NextResponse.json(updated);
+          }
+          const record = await db.teacherRemark.create({
+            data: {
+              tenantId,
+              remark: remark.trim(),
+              session,
+              term,
+              studentName,
+            },
+          });
+          return NextResponse.json(record, { status: 201 });
+        }
+        // Template mode (no full context - the Remarks Management page):
+        // dedupe on the exact text as before.
         const existing = await db.teacherRemark.findFirst({
           where: {
             tenantId,
@@ -151,6 +185,36 @@ export async function POST(request: Request) {
             { status: 400 }
           );
         }
+        // Per-student remark: upsert by context (mirrors teacher-remark).
+        if (session && term && studentName) {
+          const existing = await db.principalRemark.findFirst({
+            where: {
+              tenantId,
+              session,
+              term,
+              studentName,
+            },
+            orderBy: { createdAt: "desc" },
+          });
+          if (existing) {
+            const updated = await db.principalRemark.update({
+              where: { id: existing.id },
+              data: { remark: remark.trim() },
+            });
+            return NextResponse.json(updated);
+          }
+          const record = await db.principalRemark.create({
+            data: {
+              tenantId,
+              remark: remark.trim(),
+              session,
+              term,
+              studentName,
+            },
+          });
+          return NextResponse.json(record, { status: 201 });
+        }
+        // Template mode (no full context): dedupe on the exact text.
         const existing = await db.principalRemark.findFirst({
           where: {
             tenantId,

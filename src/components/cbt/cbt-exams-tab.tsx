@@ -23,6 +23,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { useAppStore } from "@/store/index";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
@@ -135,6 +136,10 @@ export function ExamsTab({
   const [loading, setLoading] = useState(true);
   // A26 - subject-scope notice from the API (teachers see only their subjects' exams)
   const [filterNote, setFilterNote] = useState("");
+  // A40 - the same component renders in the TEACHER portal (?p=teacher-cbt).
+  // There the delete-exam button is always hidden (no accidental deletions);
+  // question-bank deletion is untouched and stays available in both portals.
+  const isTeacherPortal = useAppStore((s) => s.currentPage) === "teacher-cbt";
 
   // assessment options from School Settings (CA Assessment settings)
   const [assessmentOptions, setAssessmentOptions] = useState<AssessmentOption[]>([]);
@@ -608,9 +613,11 @@ export function ExamsTab({
                             >
                               <Pencil className="size-3.5" />
                             </Button>
-                            <Button variant="ghost" size="icon" className="size-8 text-red-600 hover:text-red-700" title="Delete" onClick={() => setDeleteTarget(exam)}>
-                              <Trash2 className="size-3.5" />
-                            </Button>
+                            {!isTeacherPortal && (
+                              <Button variant="ghost" size="icon" className="size-8 text-red-600 hover:text-red-700" title="Delete" onClick={() => setDeleteTarget(exam)}>
+                                <Trash2 className="size-3.5" />
+                              </Button>
+                            )}
                           </div>
                         </TableCell>
                       </TableRow>
@@ -788,10 +795,11 @@ export function ExamsTab({
                       type="button"
                       disabled={limitedEdit}
                       onClick={() => setForm((f) => ({ ...f, theoryMode: "typed" }))}
-                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${form.theoryMode !== "on_paper"
-                        ? "border-indigo-300 bg-white ring-1 ring-indigo-200"
-                        : "border-border bg-white/60 hover:bg-muted/40"
-                        }`}
+                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                        form.theoryMode !== "on_paper"
+                          ? "border-indigo-300 bg-white ring-1 ring-indigo-200"
+                          : "border-border bg-white/60 hover:bg-muted/40"
+                      }`}
                     >
                       <Keyboard className="mt-0.5 size-4 shrink-0 text-indigo-600" />
                       <span className="min-w-0">
@@ -806,10 +814,11 @@ export function ExamsTab({
                       type="button"
                       disabled={limitedEdit}
                       onClick={() => setForm((f) => ({ ...f, theoryMode: "on_paper" }))}
-                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${form.theoryMode === "on_paper"
-                        ? "border-violet-300 bg-white ring-1 ring-violet-200"
-                        : "border-border bg-white/60 hover:bg-muted/40"
-                        }`}
+                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                        form.theoryMode === "on_paper"
+                          ? "border-violet-300 bg-white ring-1 ring-violet-200"
+                          : "border-border bg-white/60 hover:bg-muted/40"
+                      }`}
                     >
                       <PenLine className="mt-0.5 size-4 shrink-0 text-violet-600" />
                       <span className="min-w-0">

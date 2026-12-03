@@ -21,6 +21,9 @@ import {
   Phone,
   Mail,
   Globe,
+  MessageSquareText,
+  Wand2,
+  CalendarDays,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -38,7 +41,12 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogFooter,
 } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Table,
   TableBody,
@@ -107,6 +115,26 @@ interface StudentData {
   imageUrl: string;
   dateOfBirth: string;
   department: string;
+}
+
+/* One row of the Report Card Remarks grid (per student) */
+interface RemarksRow {
+  id: string;
+  regNo: string;
+  fullname: string;
+  teacherRemark: string;
+  principalRemark: string;
+}
+
+/* Student attendance figures for the printed report sheet */
+interface AttendanceSummary {
+  present: number;
+  absent: number;
+  late: number;
+  excused: number;
+  marked: number;
+  windowKnown: boolean;
+  daysOpened: number;
 }
 
 interface SchoolSettings {
@@ -692,6 +720,25 @@ export default function ResultView() {
   /* ===== FALLBACK SUBJECT RANK (for first term when cumulative API is skipped) ===== */
   const [subjectRanks, setSubjectRanks] = useState<Record<string, number>>({});
 
+  /* ===== REPORT CARD REMARKS DIALOG (per-student grid + mail-merge) ===== */
+  const [remarksOpen, setRemarksOpen] = useState(false);
+  const [remarksTab, setRemarksTab] = useState("grid");
+  const [remarksRows, setRemarksRows] = useState<RemarksRow[]>([]);
+  const [remarksLoading, setRemarksLoading] = useState(false);
+  const [remarksSaving, setRemarksSaving] = useState(false);
+  const [mergeText, setMergeText] = useState("");
+  const [mergeTarget, setMergeTarget] = useState("teacher");
+  const [mergeOnlyEmpty, setMergeOnlyEmpty] = useState(true);
+
+  /* ===== TERM INFO (dates power the attendance line on the sheet) ===== */
+  const [termDaysOpened, setTermDaysOpened] = useState("");
+  const [termOpenDate, setTermOpenDate] = useState("");
+  const [termNextDate, setTermNextDate] = useState("");
+  const [termInfoSaving, setTermInfoSaving] = useState(false);
+
+  /* ===== STUDENT ATTENDANCE for the printed report card ===== */
+  const [reportAttendance, setReportAttendance] = useState<AttendanceSummary | null>(null);
+
   const printAreaRef = useRef<HTMLDivElement>(null);
   const RC = buildRCStyles(tenant?.primaryColor ?? null);
 
@@ -811,6 +858,150 @@ export default function ResultView() {
   }, [selectedSession, selectedClass, selectedTerm, computeResults]);
 
   /* ================================================================ */
+  /*  Report card remarks dialog                                       */
+  /* ================================================================ */
+
+  function updateRemarksRow(id: string, field: "teacherRemark" | "principalRemark", value: string) {
+    setRemarksRows((rows) => rows.map((r) => (r.id === id ? { ...r, [field]: value } : r)));
+  }
+
+  /* Replace {name} / {firstname} tokens with this student's name */
+  function mergePreview(name: string, text: string): string {
+    const first = name.trim().split(/\s+/)[0] || name;
+    return text.replace(/\{firstname\}/gi, first).replace(/\{name\}/gi, name);
+  }
+
+  async function loadRemarksRows() {
+    if (!selectedSession || !selectedClass || !selectedTerm) {
+      toast.error("Please select session, class and term first");
+      return;
+    }
+    setRemarksLoading(true);
+    try {
+      const params = new URLSearchParams({ session: selectedSession, term: selectedTerm, class: selectedClass });
+      const res = await fetch(`/api/results/remarks?${params}`);
+      const json = await res.json();
+      if (json.success) {
+        setRemarksRows(json.data.students);
+      } else {
+        toast.error(json.message || "Failed to load remarks");
+      }
+    } catch {
+      toast.error("Network error");
+    } finally {
+      setRemarksLoading(false);
+    }
+  }
+
+  /* Pre-fill the term info fields from the saved resumption record */
+  async function loadTermInfo() {
+    if (!selectedSession || !selectedTerm) return;
+    try {
+      const res = await fetch("/api/settings?type=resumptions");
+      if (!res.ok) return;
+      const rows = await res.json();
+      const m = rows.find((r: any) => r.session === selectedSession && r.term === selectedTerm);
+      if (m) {
+        setTermDaysOpened(m.noSchoolOpen ? String(m.noSchoolOpen) : "");
+        setTermOpenDate(/^\d{4}-\d{2}-\d{2}/.exec(m.openTerm || "")?.[0] || "");
+        setTermNextDate(/^\d{4}-\d{2}-\d{2}/.exec(m.nextTerm || "")?.[0] || "");
+      } else {
+        setTermDaysOpened(""); setTermOpenDate(""); setTermNextDate("");
+      }
+    } catch { /* silent */ }
+  }
+
+  async function openRemarksDialog() {
+    setRemarksOpen(true);
+    setRemarksTab("grid");
+    loadTermInfo();
+    await loadRemarksRows();
+  }
+
+  async function saveTermInfo() {
+    if (!selectedSession || !selectedTerm) return;
+    setTermInfoSaving(true);
+    try {
+      const label = termNextDate
+        ? new Date(`${termNextDate}T00:00:00`).toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" })
+        : "";
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "resumption",
+          session: selectedSession,
+          term: selectedTerm,
+          openTerm: termOpenDate,
+          nextTerm: termNextDate,
+          nextTermLabel: label,
+          noSchoolOpen: Number(termDaysOpened) || 0,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok) {
+        toast.success("Term info saved - the report sheet attendance line is ready");
+        setResumptionInfo({ openTerm: termOpenDate, nextTerm: label, noSchoolOpen: Number(termDaysOpened) || 0 });
+      } else {
+        toast.error(json.message || "Failed to save term info");
+      }
+    } catch {
+      toast.error("Network error");
+    } finally {
+      setTermInfoSaving(false);
+    }
+  }
+
+  async function saveRemarksRows() {
+    if (!selectedSession || !selectedTerm) return;
+    setRemarksSaving(true);
+    try {
+      const entries = remarksRows.map((r) => ({
+        studentName: r.fullname,
+        teacherRemark: r.teacherRemark,
+        principalRemark: r.principalRemark,
+      }));
+      const res = await fetch("/api/results/remarks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session: selectedSession, term: selectedTerm, entries }),
+      });
+      const json = await res.json();
+      if (res.ok) {
+        toast.success(json.message || "Remarks saved - they now show on the report cards");
+        setRemarksOpen(false);
+      } else {
+        toast.error(json.message || "Failed to save remarks");
+      }
+    } catch {
+      toast.error("Network error");
+    } finally {
+      setRemarksSaving(false);
+    }
+  }
+
+  function applyMailMerge() {
+    if (!mergeText.trim()) {
+      toast.error("Type the message first");
+      return;
+    }
+    setRemarksRows((rows) =>
+      rows.map((r) => {
+        const filled = mergePreview(r.fullname, mergeText);
+        if (mergeTarget === "teacher" || mergeTarget === "both") {
+          if (!mergeOnlyEmpty || !r.teacherRemark.trim()) r = { ...r, teacherRemark: filled };
+        }
+        if (mergeTarget === "principal" || mergeTarget === "both") {
+          if (!mergeOnlyEmpty || !r.principalRemark.trim()) r = { ...r, principalRemark: filled };
+        }
+        return r;
+      })
+    );
+    setRemarksTab("grid");
+    toast.success("Filled - review the grid, then press Save all remarks");
+  }
+
+  /* ================================================================ */
   /*  Report card                                                      */
   /* ================================================================ */
 
@@ -820,6 +1011,7 @@ export default function ResultView() {
     setReportStudent(record); setReportOpen(true); setReportLoading(true);
     setStudentData(null); setTeacherRemark(""); setPrincipalRemark("");
     setTeacherSignature(null); setPrincipalSignature(null); setResumptionInfo(null);
+    setReportAttendance(null);
     setCumulativeData({}); setCumulativeInfo(null); setSubjectRanks({});
     try {
       const params = new URLSearchParams({ session: selectedSession, class: selectedClass, term: selectedTerm, fullname: record.fullname });
@@ -943,6 +1135,16 @@ export default function ResultView() {
         const m = resumptions.find((r: any) => r.session === selectedSession && r.term === selectedTerm);
         if (m) setResumptionInfo({ openTerm: m.openTerm, nextTerm: m.nextTermLabel || m.nextTerm, noSchoolOpen: m.noSchoolOpen });
       }
+
+      /* ===== ATTENDANCE for the term (from the Attendance module) ===== */
+      try {
+        const atParams = new URLSearchParams({ session: selectedSession, term: selectedTerm, class: selectedClass, fullname: record.fullname });
+        const atRes = await fetch(`/api/results/attendance?${atParams}`);
+        if (atRes.ok) {
+          const atJson = await atRes.json();
+          if (atJson.success) setReportAttendance(atJson.data);
+        }
+      } catch { /* attendance is optional decoration */ }
 
       /* ===== CUMULATIVE: Direct fetch per previous term (reliable) ===== */
       const termNum = selectedTerm === "First Term" ? 1 : selectedTerm === "Second Term" ? 2 : 3;
@@ -1424,6 +1626,10 @@ export default function ResultView() {
                   </div>
                 </div>
               </div>
+              <Button variant="outline" onClick={openRemarksDialog} disabled={computing} className="gap-2">
+                <MessageSquareText className="mr-2 h-4 w-4" />
+                Report Card Remarks
+              </Button>
               <Button onClick={computeResults} disabled={computing}>
                 {computing ? <Loader2Icon className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
                 Recompute
@@ -1877,11 +2083,22 @@ export default function ResultView() {
                     </div>
                   )}
 
-                  {/* ======== RESUMPTION ======== */}
+                  {/* ======== RESUMPTION + ATTENDANCE ======== */}
                   {visibility.resumptionInfo && (
                     <div style={RC.resumptionBox}>
                       <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap" as const, gap: 4 }}>
-                        <span><strong>Attendance:</strong> School Opened for <strong>{resumptionInfo?.noSchoolOpen || "__"} days</strong></span>
+                        <span>
+                          <strong>Attendance:</strong>{" "}
+                          {reportAttendance && reportAttendance.marked > 0 ? (
+                            <>
+                              Present <strong>{reportAttendance.present}</strong> &middot; Absent <strong>{reportAttendance.absent}</strong>
+                              {reportAttendance.late > 0 ? (<> &middot; Late <strong>{reportAttendance.late}</strong></>) : null}
+                              {" "}&middot; School Opened for <strong>{resumptionInfo?.noSchoolOpen || reportAttendance.daysOpened || "__"} days</strong>
+                            </>
+                          ) : (
+                            <>School Opened for <strong>{resumptionInfo?.noSchoolOpen || "__"} days</strong></>
+                          )}
+                        </span>
                         <span><strong>Next Term Begins:</strong> {resumptionInfo?.nextTerm || "__"}</span>
                       </div>
                     </div>
@@ -1940,6 +2157,181 @@ export default function ResultView() {
               <p className="py-8 text-center text-muted-foreground">No detailed scores available for this student.</p>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ============ REPORT CARD REMARKS DIALOG ============ */}
+      <Dialog open={remarksOpen} onOpenChange={setRemarksOpen}>
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-4xl">
+          <DialogHeader>
+            <DialogTitle className="pr-10">Report Card Remarks</DialogTitle>
+          </DialogHeader>
+
+          <p className="-mt-1 text-xs text-muted-foreground">
+            {selectedSession} &middot; {selectedClass} &middot; {selectedTerm} &mdash; remarks saved here appear on the printed report card.
+          </p>
+
+          {/* Term info: dates power the attendance line on the printed sheet */}
+          <div className="space-y-2 rounded-lg border p-3">
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <CalendarDays className="h-4 w-4" />
+              Term info &mdash; the two dates power the attendance line on the sheet
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="term-days">Days school opened</Label>
+                <Input
+                  id="term-days"
+                  type="number"
+                  min={0}
+                  value={termDaysOpened}
+                  onChange={(e) => setTermDaysOpened(e.target.value)}
+                  placeholder="e.g. 95"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="term-open">Term opened (date)</Label>
+                <Input
+                  id="term-open"
+                  type="date"
+                  value={termOpenDate}
+                  onChange={(e) => setTermOpenDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="term-next">Next term begins (date)</Label>
+                <Input
+                  id="term-next"
+                  type="date"
+                  value={termNextDate}
+                  onChange={(e) => setTermNextDate(e.target.value)}
+                />
+              </div>
+            </div>
+            <Button size="sm" variant="outline" onClick={saveTermInfo} disabled={termInfoSaving} className="gap-2">
+              {termInfoSaving ? <Loader2Icon className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+              Save term info
+            </Button>
+          </div>
+
+          <Tabs value={remarksTab} onValueChange={setRemarksTab}>
+            <TabsList className="grid w-full max-w-md grid-cols-2">
+              <TabsTrigger value="grid">Per student</TabsTrigger>
+              <TabsTrigger value="merge">One message for all</TabsTrigger>
+            </TabsList>
+
+            {/* ---- TAB A: per-student grid ---- */}
+            <TabsContent value="grid" className="mt-3">
+              {remarksLoading ? (
+                <div className="flex items-center justify-center py-10">
+                  <Loader2Icon className="h-5 w-5 animate-spin text-muted-foreground" />
+                </div>
+              ) : remarksRows.length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted-foreground">
+                  No students found for this class.
+                </p>
+              ) : (
+                <div className="max-h-[42vh] overflow-y-auto rounded-md border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="bg-muted/50">
+                        <TableHead className="w-8">#</TableHead>
+                        <TableHead className="min-w-[160px]">Student</TableHead>
+                        <TableHead>Teacher&apos;s remark</TableHead>
+                        <TableHead>Principal&apos;s comment</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {remarksRows.map((row, i) => (
+                        <TableRow key={row.id}>
+                          <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
+                          <TableCell>
+                            <div className="text-sm font-medium leading-tight">{row.fullname}</div>
+                            {row.regNo && <div className="text-[11px] text-muted-foreground">{row.regNo}</div>}
+                          </TableCell>
+                          <TableCell>
+                            <Textarea
+                              rows={2}
+                              className="min-w-[220px] text-sm"
+                              value={row.teacherRemark}
+                              onChange={(e) => updateRemarksRow(row.id, "teacherRemark", e.target.value)}
+                              placeholder="e.g. A brilliant performance this term."
+                            />
+                          </TableCell>
+                          <TableCell>
+                            <Textarea
+                              rows={2}
+                              className="min-w-[220px] text-sm"
+                              value={row.principalRemark}
+                              onChange={(e) => updateRemarksRow(row.id, "principalRemark", e.target.value)}
+                              placeholder="Principal's comment..."
+                            />
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </TabsContent>
+
+            {/* ---- TAB B: mail-merge ---- */}
+            <TabsContent value="merge" className="mt-3 space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label>Fill which remark</Label>
+                  <Select value={mergeTarget} onValueChange={setMergeTarget}>
+                    <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="teacher">Teacher&apos;s remark</SelectItem>
+                      <SelectItem value="principal">Principal&apos;s comment</SelectItem>
+                      <SelectItem value="both">Both</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <label className="mt-7 flex items-center gap-2 text-sm">
+                  <Checkbox checked={mergeOnlyEmpty} onCheckedChange={(v) => setMergeOnlyEmpty(v === true)} />
+                  Only fill where the remark is empty
+                </label>
+              </div>
+              <div className="space-y-1.5">
+                <Label>
+                  Your message &mdash; use {"{name}"} or {"{firstname}"}, it becomes each student&apos;s name
+                </Label>
+                <Textarea
+                  rows={4}
+                  value={mergeText}
+                  onChange={(e) => setMergeText(e.target.value)}
+                  placeholder="e.g. {firstname}, you worked hard this term. Keep it up and aim even higher next term."
+                />
+              </div>
+              {remarksRows[0] && mergeText.trim() && (
+                <div className="rounded-md border bg-muted/40 p-3 text-sm">
+                  <span className="font-medium">Preview ({remarksRows[0].fullname}):</span>{" "}
+                  {mergePreview(remarksRows[0].fullname, mergeText)}
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground">
+                Applying fills the grid &mdash; nothing is saved until you press &quot;Save all remarks&quot; below.
+              </p>
+              <DialogFooter>
+                <Button variant="outline" onClick={applyMailMerge} className="gap-2">
+                  <Wand2 className="mr-2 h-4 w-4" />
+                  Fill for all {remarksRows.length} students
+                </Button>
+              </DialogFooter>
+            </TabsContent>
+          </Tabs>
+
+          {remarksRows.length > 0 && !remarksLoading && (
+            <div className="flex items-center justify-between gap-3 border-t pt-3">
+              <p className="text-xs text-muted-foreground">{remarksRows.length} student(s) in this class</p>
+              <Button onClick={saveRemarksRows} disabled={remarksSaving} className="gap-2">
+                {remarksSaving ? <Loader2Icon className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
+                Save all remarks
+              </Button>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 

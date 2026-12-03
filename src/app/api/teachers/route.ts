@@ -54,6 +54,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Plan limit check (staff accounts only - student/parent login rows are
+    // not "users"; the plan quota covers admins, teachers, bursars and other
+    // staff logins). Creating a teacher auto-creates a User login, so the
+    // teacher flow must respect the same ceiling as the Users page. The check
+    // runs below AFTER the email is resolved and is skipped when that email
+    // already owns a login (re-adding a teacher profile for an existing
+    // account consumes no new user slot).
     // Generate email if not provided
     let teacherEmail = email?.trim() || "";
     if (!teacherEmail) {
@@ -61,6 +68,27 @@ export async function POST(request: NextRequest) {
       const first = nameParts[0] || "teacher";
       const last = nameParts.length > 1 ? nameParts[nameParts.length - 1] : "";
       teacherEmail = last ? `${first}.${last}@school.sims.ng` : `${first}@school.sims.ng`;
+    }
+
+    const tenant = await db.tenant.findUnique({ where: { id: tenantId } });
+    const emailOwner = await db.user.findFirst({
+      where: { tenantId, email: teacherEmail },
+      select: { id: true },
+    });
+    if (tenant && !emailOwner) {
+      const staffUserCount = await db.user.count({
+        where: { tenantId, studentId: null, parentId: null },
+      });
+      if (staffUserCount >= tenant.maxUsers) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: `User limit reached (${tenant.maxUsers}). Your ${tenant.plan || "Basic"} plan allows ${tenant.maxUsers} staff accounts. Upgrade your plan to add more teachers.`,
+            code: "PLAN_LIMIT",
+          },
+          { status: 403 }
+        );
+      }
     }
 
     const teacher = await db.teacher.create({
@@ -81,11 +109,8 @@ export async function POST(request: NextRequest) {
 
     // Auto-create User login account for the teacher
     const defaultPassword = "teacher123";
-    const existingUser = await db.user.findFirst({
-      where: { tenantId, email: teacherEmail },
-    });
 
-    if (!existingUser) {
+    if (!emailOwner) {
       await db.user.create({
         data: {
           tenantId,

@@ -58,7 +58,7 @@ interface Announcement {
 interface DashboardData {
   student: StudentData
   stats: Stats
-  latestScores: Array<{ subject: string; total: number }>
+  // A40 - latestScores removed: raw score rows no longer go to the dashboard.
   recentAnnouncements: Announcement[]
 }
 
@@ -300,45 +300,9 @@ export function StudentDashboard() {
         </Card>
       </div>
 
-      {/* Latest Scores Preview */}
-      {data?.latestScores && data.latestScores.length > 0 && (
-        <Card>
-          <CardHeader className="pb-3">
-            <div className="flex items-center justify-between">
-              <CardTitle className="text-base">Latest Scores</CardTitle>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-xs"
-                onClick={() => navigate('student-results')}
-              >
-                View All <ArrowRight className="ml-1 h-3 w-3" />
-              </Button>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-              {data.latestScores.slice(0, 8).map((score, i) => (
-                <div
-                  key={i}
-                  className="flex items-center justify-between rounded-lg border p-3"
-                >
-                  <div>
-                    <p className="text-sm font-medium">{score.subject}</p>
-                    <p className="text-xs text-muted-foreground">Score</p>
-                  </div>
-                  <Badge
-                    variant={score.total >= 50 ? 'default' : 'destructive'}
-                    className={score.total >= 50 ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-100' : ''}
-                  >
-                    {score.total}
-                  </Badge>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      )}
+      {/* A40 - "Latest Scores" preview removed: students should not see
+          freshly uploaded scores on the dashboard. Results stay on the
+          Results page under the school's result-access rules. */}
     </div>
   )
 }

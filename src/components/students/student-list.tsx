@@ -218,7 +218,12 @@ export default function StudentListView() {
   // A30-B2 (#5a) - deleting students is admin-only; teaching roles are denied
   // in the API as well. This only hides the button in the UI.
   const actorRoleLc = (user?.role || "").toLowerCase();
-  const canDeleteStudents = !["teacher", "class_teacher", "subject_teacher", "staff"].includes(actorRoleLc);
+  // A40 - the same component also renders inside the TEACHER portal
+  // (?p=teacher-students). There deletion is always hidden, regardless of the
+  // login role, so schools whose teachers carry admin-role logins never see
+  // delete buttons in the teachers portal either.
+  const isTeacherPortal = useAppStore((s) => s.currentPage) === "teacher-students";
+  const canDeleteStudents = !isTeacherPortal && !["teacher", "class_teacher", "subject_teacher", "staff"].includes(actorRoleLc);
   const tenantId = user?.tenantId || tenant?.id || '';
 
   // Data state
@@ -483,12 +488,12 @@ export default function StudentListView() {
     // A38-6 - the repair now also RESETS off-rule passwords, so warn first.
     const ok = window.confirm(
       "Repair ALL student logins now?\n\n" +
-      "- Creates missing login accounts\n" +
-      "- Resets every student password that does not follow the default rule\n\n" +
-      "Default rule: registration number without slashes, lowercase\n" +
-      "(e.g. TVC/2026/2027/0060 -> tvc202620270060)\n\n" +
-      "Any student who set a personal password will go back to the default.\n\n" +
-      "Continue?"
+        "- Creates missing login accounts\n" +
+        "- Resets every student password that does not follow the default rule\n\n" +
+        "Default rule: registration number without slashes, lowercase\n" +
+        "(e.g. TVC/2026/2027/0060 -> tvc202620270060)\n\n" +
+        "Any student who set a personal password will go back to the default.\n\n" +
+        "Continue?"
     );
     if (!ok) return;
     setFixingLogins(true);
@@ -502,7 +507,7 @@ export default function StudentListView() {
       if (res.ok && data?.success) {
         toast.success(
           data.message ||
-          `Created ${data.created} login account(s). Students log in with their regNo without slashes (lowercase) as password.`
+            `Created ${data.created} login account(s). Students log in with their regNo without slashes (lowercase) as password.`
         );
       } else {
         toast.error(data?.message || "Failed to fix logins");
@@ -544,9 +549,9 @@ export default function StudentListView() {
     if (targets.length === 0) return;
     const ok = window.confirm(
       `Mark ${targets.length} student(s) as GRADUATED?\n\n` +
-      "They will stop counting toward your plan limit and will no longer appear in class lists, score entry or attendance.\n\n" +
-      "All their results stay safe and printable, and their portal logins keep working.\n\n" +
-      "Continue?"
+        "They will stop counting toward your plan limit and will no longer appear in class lists, score entry or attendance.\n\n" +
+        "All their results stay safe and printable, and their portal logins keep working.\n\n" +
+        "Continue?"
     );
     if (!ok) return;
     setBulkStatusBusy(true);
@@ -963,7 +968,9 @@ export default function StudentListView() {
             <span className="hidden sm:inline">{fixingLogins ? "Fixing..." : "Fix Logins"}</span>
           </Button>
 
-          {/* Delete All Students - Custom Confirmation */}
+          {/* Delete All Students - Custom Confirmation (admin portal only;
+              A40 - hidden in the teachers portal like row deletes) */}
+          {canDeleteStudents && (
           <AlertDialog open={deleteAllOpen} onOpenChange={setDeleteAllOpen}>
             <AlertDialogTrigger asChild>
               <Button
@@ -1036,6 +1043,7 @@ export default function StudentListView() {
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
+          )}
         </div>
       </div>
 
@@ -1269,7 +1277,6 @@ export default function StudentListView() {
       )}
 
       {/* Desktop Table */}
-      {/* Desktop Table */}
       {!loading && filteredStudents.length > 0 && (
         <>
           {/* Desktop: Table view */}
@@ -1343,12 +1350,13 @@ export default function StudentListView() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            className={`size-8 ${student.resultAccess === "blocked"
-                              ? "text-red-600"
-                              : student.resultAccess === "allowed"
-                                ? "text-emerald-600"
-                                : ""
-                              }`}
+                            className={`size-8 ${
+                              student.resultAccess === "blocked"
+                                ? "text-red-600"
+                                : student.resultAccess === "allowed"
+                                  ? "text-emerald-600"
+                                  : ""
+                            }`}
                             title="Results access"
                             onClick={() => {
                               setAccessTarget(student);
@@ -1388,46 +1396,46 @@ export default function StudentListView() {
                             <GraduationCap className="size-4" />
                           </Button>
                           {canDeleteStudents && (
-                            <AlertDialog open={deleteOpen && deleteId === student.id} onOpenChange={(open) => {
-                              setDeleteOpen(open);
-                              if (open) setDeleteId(student.id);
-                            }}>
-                              <AlertDialogTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="size-8 text-destructive hover:text-destructive"
-                                  title="Delete student"
+                          <AlertDialog open={deleteOpen && deleteId === student.id} onOpenChange={(open) => {
+                            setDeleteOpen(open);
+                            if (open) setDeleteId(student.id);
+                          }}>
+                            <AlertDialogTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-8 text-destructive hover:text-destructive"
+                                title="Delete student"
+                              >
+                                <Trash2 className="size-4" />
+                              </Button>
+                            </AlertDialogTrigger>
+                            <AlertDialogContent>
+                              <AlertDialogHeader>
+                                <AlertDialogTitle>Delete Student</AlertDialogTitle>
+                                <AlertDialogDescription>
+                                  Are you sure you want to delete{" "}
+                                  <span className="font-semibold">{student.fullname}</span>?
+                                  This action cannot be undone.
+                                </AlertDialogDescription>
+                              </AlertDialogHeader>
+                              <AlertDialogFooter>
+                                <AlertDialogCancel disabled={deleting}>
+                                  Cancel
+                                </AlertDialogCancel>
+                                <AlertDialogAction
+                                  onClick={handleDelete}
+                                  disabled={deleting}
+                                  className="bg-destructive text-white hover:bg-destructive/90"
                                 >
-                                  <Trash2 className="size-4" />
-                                </Button>
-                              </AlertDialogTrigger>
-                              <AlertDialogContent>
-                                <AlertDialogHeader>
-                                  <AlertDialogTitle>Delete Student</AlertDialogTitle>
-                                  <AlertDialogDescription>
-                                    Are you sure you want to delete{" "}
-                                    <span className="font-semibold">{student.fullname}</span>?
-                                    This action cannot be undone.
-                                  </AlertDialogDescription>
-                                </AlertDialogHeader>
-                                <AlertDialogFooter>
-                                  <AlertDialogCancel disabled={deleting}>
-                                    Cancel
-                                  </AlertDialogCancel>
-                                  <AlertDialogAction
-                                    onClick={handleDelete}
-                                    disabled={deleting}
-                                    className="bg-destructive text-white hover:bg-destructive/90"
-                                  >
-                                    {deleting ? (
-                                      <Loader2 className="mr-2 size-4 animate-spin" />
-                                    ) : null}
-                                    Delete
-                                  </AlertDialogAction>
-                                </AlertDialogFooter>
-                              </AlertDialogContent>
-                            </AlertDialog>
+                                  {deleting ? (
+                                    <Loader2 className="mr-2 size-4 animate-spin" />
+                                  ) : null}
+                                  Delete
+                                </AlertDialogAction>
+                              </AlertDialogFooter>
+                            </AlertDialogContent>
+                          </AlertDialog>
                           )}
                         </div>
                       </TableCell>
@@ -1485,12 +1493,13 @@ export default function StudentListView() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className={`size-8 ${student.resultAccess === "blocked"
-                          ? "text-red-600"
-                          : student.resultAccess === "allowed"
-                            ? "text-emerald-600"
-                            : ""
-                          }`}
+                        className={`size-8 ${
+                          student.resultAccess === "blocked"
+                            ? "text-red-600"
+                            : student.resultAccess === "allowed"
+                              ? "text-emerald-600"
+                              : ""
+                        }`}
                         title="Results access"
                         onClick={() => {
                           setAccessTarget(student);
@@ -1529,45 +1538,45 @@ export default function StudentListView() {
                         <GraduationCap className="size-4" />
                       </Button>
                       {canDeleteStudents && (
-                        <AlertDialog open={deleteOpen && deleteId === student.id} onOpenChange={(open) => {
-                          setDeleteOpen(open);
-                          if (open) setDeleteId(student.id);
-                        }}>
-                          <AlertDialogTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-8 text-destructive hover:text-destructive"
+                      <AlertDialog open={deleteOpen && deleteId === student.id} onOpenChange={(open) => {
+                        setDeleteOpen(open);
+                        if (open) setDeleteId(student.id);
+                      }}>
+                        <AlertDialogTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="size-8 text-destructive hover:text-destructive"
+                          >
+                            <Trash2 className="size-4" />
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>Delete Student</AlertDialogTitle>
+                            <AlertDialogDescription>
+                              Are you sure you want to delete{" "}
+                              <span className="font-semibold">{student.fullname}</span>?
+                              This action cannot be undone.
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel disabled={deleting}>
+                              Cancel
+                            </AlertDialogCancel>
+                            <AlertDialogAction
+                              onClick={handleDelete}
+                              disabled={deleting}
+                              className="bg-destructive text-white hover:bg-destructive/90"
                             >
-                              <Trash2 className="size-4" />
-                            </Button>
-                          </AlertDialogTrigger>
-                          <AlertDialogContent>
-                            <AlertDialogHeader>
-                              <AlertDialogTitle>Delete Student</AlertDialogTitle>
-                              <AlertDialogDescription>
-                                Are you sure you want to delete{" "}
-                                <span className="font-semibold">{student.fullname}</span>?
-                                This action cannot be undone.
-                              </AlertDialogDescription>
-                            </AlertDialogHeader>
-                            <AlertDialogFooter>
-                              <AlertDialogCancel disabled={deleting}>
-                                Cancel
-                              </AlertDialogCancel>
-                              <AlertDialogAction
-                                onClick={handleDelete}
-                                disabled={deleting}
-                                className="bg-destructive text-white hover:bg-destructive/90"
-                              >
-                                {deleting ? (
-                                  <Loader2 className="mr-2 size-4 animate-spin" />
-                                ) : null}
-                                Delete
-                              </AlertDialogAction>
-                            </AlertDialogFooter>
-                          </AlertDialogContent>
-                        </AlertDialog>
+                              {deleting ? (
+                                <Loader2 className="mr-2 size-4 animate-spin" />
+                              ) : null}
+                              Delete
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
                       )}
                     </div>
                   </div>
@@ -2359,8 +2368,9 @@ export default function StudentListView() {
                 key={opt.value}
                 type="button"
                 onClick={() => setAccessValue(opt.value)}
-                className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${accessValue === opt.value ? "border-primary bg-primary/5" : "hover:bg-muted/40"
-                  }`}
+                className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                  accessValue === opt.value ? "border-primary bg-primary/5" : "hover:bg-muted/40"
+                }`}
               >
                 <p className="text-sm font-semibold">{opt.label}</p>
                 <p className="text-xs text-muted-foreground">{opt.desc}</p>
@@ -2397,8 +2407,9 @@ export default function StudentListView() {
                 key={opt.value}
                 type="button"
                 onClick={() => setPortalValue(opt.value)}
-                className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${portalValue === opt.value ? "border-primary bg-primary/5" : "hover:bg-muted/40"
-                  }`}
+                className={`w-full rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                  portalValue === opt.value ? "border-primary bg-primary/5" : "hover:bg-muted/40"
+                }`}
               >
                 <p className="text-sm font-semibold">{opt.label}</p>
                 <p className="text-xs text-muted-foreground">{opt.desc}</p>

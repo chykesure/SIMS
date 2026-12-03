@@ -162,7 +162,10 @@ export async function GET(request: Request) {
           latestSession,
           latestTerm,
         },
-        latestScores,
+        // A40 - raw score rows are NO LONGER sent to the student dashboard.
+        // Students were seeing freshly uploaded scores here before results
+        // were released; results live on the Results page only, where the
+        // school's result-access rules apply.
         recentAnnouncements: announcements.map(a => ({
           id: a.id,
           title: a.title,

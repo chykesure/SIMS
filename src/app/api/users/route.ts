@@ -30,7 +30,6 @@ export async function GET(request: NextRequest) {
         role: true,
         imageUrl: true,
         studentId: true,
-        teacherId: true,
         createdAt: true,
         updatedAt: true,
         userRoles: {
@@ -84,15 +83,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Check plan limit for users
+    // Check plan limit for users. "Users" = staff logins (admins, teachers,
+    // bursars, other staff). Student and parent login rows are unlimited -
+    // they follow the student/parent records, not the user quota.
     const tenant = await db.tenant.findUnique({ where: { id: tenantId } });
     if (tenant) {
-      const userCount = await db.user.count({ where: { tenantId } });
-      if (userCount >= tenant.maxUsers) {
+      const staffUserCount = await db.user.count({
+        where: { tenantId, studentId: null, parentId: null },
+      });
+      if (staffUserCount >= tenant.maxUsers) {
         return NextResponse.json(
           {
             success: false,
-            message: `User limit reached (${tenant.maxUsers}). Upgrade your plan to add more users.`,
+            message: `User limit reached (${tenant.maxUsers}). Your ${tenant.plan || "Basic"} plan allows ${tenant.maxUsers} staff accounts. Upgrade your plan to add more users.`,
             code: "PLAN_LIMIT",
           },
           { status: 403 }
