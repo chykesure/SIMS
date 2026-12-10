@@ -11,9 +11,11 @@
 // ============================================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { PrismaClient } from "@prisma/client";
-
-const prisma = new PrismaClient();
+// A43 — use the ONE shared PrismaClient (src/lib/db.ts). This route used to
+// create its own `new PrismaClient()`, i.e. its own connection pool, which
+// stacked on top of every other route's pool and blew past Supabase's
+// session-mode limit (EMAXCONNSESSION: pool_size 15).
+import { db as prisma } from "@/lib/db";
 
 function normalizeTerm(t: string): string {
   const s = (t || "").trim().toLowerCase();

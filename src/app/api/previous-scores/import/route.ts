@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import type { PrismaClient } from '@prisma/client';
+// A43 — shared PrismaClient (see src/lib/db.ts). A private `new PrismaClient()`
+// here opened a second connection pool per instance and contributed to
+// Supabase EMAXCONNSESSION (pool_size 15 in session mode).
+import { db as prisma } from '@/lib/db';
 
 // ─────────────────────────────────────────────
 // Auto-generate RegNo — same format as /api/students

@@ -3,9 +3,9 @@
 // Create this file at: src/app/api/previous-scores/clear/route.ts
 
 import { NextRequest, NextResponse } from 'next/server';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+// A43 — shared PrismaClient (see src/lib/db.ts) instead of a private
+// connection pool that contributed to Supabase EMAXCONNSESSION.
+import { db as prisma } from '@/lib/db';
 
 // Map term number to text label (must match import-route.ts)
 function termToText(term: number | string): string {
