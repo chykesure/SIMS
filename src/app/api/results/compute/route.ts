@@ -1,14 +1,19 @@
 //src/app/api/results/compute/route.ts
+// A42: this route now uses the SHARED countable-subject rule from
+// src/lib/results-shared.ts so the stored average / passed / failed always
+// match the subject list printed on the report sheet:
+//   - rows with no marks at all (CA + exam = 0) are dropped (they used to
+//     be counted as subjects taken, deflating the average and inflating
+//     the "Failed" count vs the printed sheet, which hides blank rows)
+//   - duplicate subject rows keep only the LATEST entry
+//   - subjects whose department does not match the student's department
+//     are excluded
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { countableScores, loadSubjectDeptMap, nameKey } from "@/lib/results-shared";
 
 function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
-}
-
-/** Normalize a fullname for grouping only (uppercase + trim + collapse whitespace) */
-function normalizeFullname(name: string): string {
-  return name.trim().toUpperCase().replace(/\s+/g, " ");
 }
 
 // GET /api/results/compute?session=xxx&class=xxx&term=xxx
@@ -40,15 +45,8 @@ export async function GET(request: Request) {
       orderBy: { fullname: "asc" },
     });
 
-    // Fetch subjects with departments for filtering
-    const subjectsWithDept = await db.subject.findMany({
-      where: { tenantId, department: { not: "" } },
-      select: { name: true, department: true },
-    });
-    const subjectDeptMap = new Map<string, string>();
-    for (const s of subjectsWithDept) {
-      subjectDeptMap.set(s.name.toLowerCase(), s.department.toLowerCase());
-    }
+    // A42 — ONE shared rule for which subject rows count (see results-shared.ts)
+    const subjectDeptMap = await loadSubjectDeptMap(tenantId);
 
     // Fetch students with departments
     const studentsInClass = await db.student.findMany({
@@ -56,18 +54,33 @@ export async function GET(request: Request) {
       select: { fullname: true, department: true },
     });
     const studentDeptMap = new Map<string, string>();
+    const studentNameMap = new Map<string, string>(); // nameKey -> exact Student-table spelling
     for (const s of studentsInClass) {
-      studentDeptMap.set(s.fullname.toLowerCase(), (s.department || "").toLowerCase());
+      const key = nameKey(s.fullname);
+      studentDeptMap.set(key, s.department || "");
+      if (!studentNameMap.has(key)) studentNameMap.set(key, s.fullname);
     }
 
-    // Filter out scores where subject dept doesn't match student dept
-    const scores = allScores.filter((score) => {
-      const subjDept = subjectDeptMap.get(score.subject.toLowerCase());
-      if (!subjDept) return true; // common subject — keep
-      const stuDept = studentDeptMap.get(score.fullname.toLowerCase());
-      if (!stuDept) return true; // no student dept (junior) — keep
-      return subjDept === stuDept; // only keep if departments match
-    });
+    // Group raw rows per student first, then apply the countable rule per student.
+    // A42: grouping key = nameKey (case/space-insensitive) — the SAME key the
+    // student dept/name maps use, so lookups always hit.
+    const rawByStudent = new Map<string, typeof allScores>();
+    for (const score of allScores) {
+      const key = nameKey(score.fullname);
+      const list = rawByStudent.get(key);
+      if (list) list.push(score);
+      else rawByStudent.set(key, [score]);
+    }
+
+    const scores = allScores; // kept for the empty-check below
+    const countableByStudent = new Map<string, typeof allScores>();
+    for (const [key, rows] of rawByStudent) {
+      const stuDept = studentDeptMap.get(key) || "";
+      countableByStudent.set(
+        key,
+        countableScores(rows, { studentDept: stuDept, subjectDeptMap })
+      );
+    }
 
     if (scores.length === 0) {
       return NextResponse.json(
@@ -77,31 +90,21 @@ export async function GET(request: Request) {
     }
 
     // Group scores by NORMALIZED student fullname to merge name variations
-    // BUT keep the original-case fullname from the first score for storage
+    // BUT keep the original-case fullname from the first score for storage.
+    // Subjects per student = the countable rows computed above (A42).
     const studentMap = new Map<string, { fullname: string; subjects: typeof scores; totalScore: number }>();
 
-    for (const score of scores) {
-      const key = normalizeFullname(score.fullname);
-      const existing = studentMap.get(key);
-      if (existing) {
-        // Deduplicate: if same subject already exists, keep the latest
-        const existingSubject = existing.subjects.find((s) => s.subject === score.subject);
-        if (existingSubject) {
-          existing.totalScore -= existingSubject.total;
-          const idx = existing.subjects.indexOf(existingSubject);
-          existing.subjects[idx] = score;
-          existing.totalScore += score.total;
-        } else {
-          existing.subjects.push(score);
-          existing.totalScore += score.total;
-        }
-      } else {
-        studentMap.set(key, {
-          fullname: score.fullname, // Keep ORIGINAL case from ExamScore
-          subjects: [score],
-          totalScore: score.total,
-        });
-      }
+    for (const [key, subjects] of countableByStudent) {
+      if (subjects.length === 0) continue;
+      const first = subjects[0]; // subjects are newest-first; keep an original-case name
+      const totalScore = subjects.reduce((sum, s) => sum + (Number(s.total) || 0), 0);
+      studentMap.set(key, {
+        // Prefer the exact Student-table spelling so downstream exact-name
+        // lookups (student portal position fetch etc.) always find the row.
+        fullname: studentNameMap.get(key) || first.fullname,
+        subjects,
+        totalScore,
+      });
     }
 
     // Calculate per-student stats

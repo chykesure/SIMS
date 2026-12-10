@@ -77,6 +77,15 @@ interface FilterOption {
   term: string
 }
 
+interface AttendanceSummary {
+  present: number
+  absent: number
+  late: number
+  marked: number
+  daysOpened: number
+  windowKnown: boolean
+}
+
 interface ResultsData {
   student: { fullname: string; class: string; regNo: string }
   session: string
@@ -89,6 +98,9 @@ interface ResultsData {
   overallPosition: number | null
   totalStudents: number
   studentRecord: StudentRecord | null
+  teacherRemark: string
+  principalRemark: string
+  attendance: AttendanceSummary | null
   availableFilters: FilterOption[]
 }
 
@@ -600,7 +612,7 @@ export function StudentResults() {
               </div>
               <div>
                 <p className="text-xs text-muted-foreground">Average Score</p>
-                <p className="text-lg font-bold" style={{ color: primaryColor }}>{data.average}%</p>
+                <p className="text-lg font-bold" style={{ color: primaryColor }}>{Number(data.average).toFixed(2)}%</p>
               </div>
             </CardContent>
           </Card>
@@ -777,29 +789,38 @@ export function StudentResults() {
               </div>
 
               {/* Student Record Info */}
-              {data.studentRecord && (
-                <div className="mt-4 rounded-lg border bg-muted/30 p-4">
-                  <h4 className="text-sm font-medium mb-2">Additional Information</h4>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                    <div>
-                      <p className="text-xs text-muted-foreground">Attendance</p>
-                      <p className="text-sm font-medium">{data.studentRecord.attendance}%</p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-muted-foreground">Subjects Passed</p>
-                      <p className="text-sm font-medium text-emerald-600">{data.studentRecord.subjectsPassed}</p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-muted-foreground">Subjects Failed</p>
-                      <p className="text-sm font-medium text-red-600">{data.studentRecord.subjectsFailed}</p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-muted-foreground">Percentage</p>
-                      <p className="text-sm font-medium">{data.studentRecord.percentage}%</p>
-                    </div>
+              <div className="mt-4 rounded-lg border bg-muted/30 p-4">
+                <h4 className="text-sm font-medium mb-2">Additional Information</h4>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                  <div>
+                    <p className="text-xs text-muted-foreground">Attendance</p>
+                    {/* A42: real attendance figures from the Attendance module */}
+                    <p className="text-sm font-medium">
+                      {data.attendance && data.attendance.present + data.attendance.absent + data.attendance.late > 0
+                        ? `${data.attendance.present + data.attendance.late} day${data.attendance.present + data.attendance.late === 1 ? '' : 's'} present`
+                        : '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Subjects Passed</p>
+                    {/* A42: counted from the SAME subject list shown above, so the
+                        numbers always tally with the printed report sheet */}
+                    <p className="text-sm font-medium text-emerald-600">
+                      {data.scores.filter(s => s.total >= 40).length}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Subjects Failed</p>
+                    <p className="text-sm font-medium text-red-600">
+                      {data.scores.filter(s => s.total < 40).length}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-muted-foreground">Percentage</p>
+                    <p className="text-sm font-medium">{Number(data.average).toFixed(2)}%</p>
                   </div>
                 </div>
-              )}
+              </div>
             </>
           ) : (
             <div className="flex flex-col items-center justify-center py-12 text-center">
@@ -960,7 +981,7 @@ export function StudentResults() {
                     </div>
                     <div style={RC.summaryCell}>
                       <div style={RC.summaryLabelInline}>Average</div>
-                      <div style={RC.summaryValueInline}>{data.average}</div>
+                      <div style={RC.summaryValueInline}>{Number(data.average).toFixed(2)}</div>
                     </div>
                     <div style={RC.summaryCell}>
                       <div style={RC.summaryLabelInline}>Grade</div>
@@ -976,13 +997,13 @@ export function StudentResults() {
                     <div style={RC.summaryCell}>
                       <div style={RC.summaryLabelInline}>Passed</div>
                       <div style={{ ...RC.summaryValueInline, color: "#059669", fontSize: 12 }}>
-                        {data.studentRecord?.subjectsPassed ?? data.scores.filter(s => s.total >= 40).length}
+                        {data.scores.filter(s => s.total >= 40).length}
                       </div>
                     </div>
                     <div style={RC.summaryCellLast}>
                       <div style={RC.summaryLabelInline}>Failed</div>
                       <div style={{ ...RC.summaryValueInline, color: "#dc2626", fontSize: 12 }}>
-                        {data.studentRecord?.subjectsFailed ?? data.scores.filter(s => s.total < 40).length}
+                        {data.scores.filter(s => s.total < 40).length}
                       </div>
                     </div>
                   </div>
@@ -1009,16 +1030,46 @@ export function StudentResults() {
                     </div>
                   </div>
 
-                  {/* ======== ATTENDANCE ======== */}
-                  {data.studentRecord && (
-                    <div style={{
-                      background: "#fffbeb", border: "1px solid #fde68a",
-                      borderRadius: 4, padding: "3px 8px", fontSize: 9, marginBottom: 4, color: "#92400e",
-                    }}>
-                      <strong>Attendance:</strong> {data.studentRecord.attendance}% |
-                      <strong> Percentage:</strong> {data.studentRecord.percentage}%
+                  {/* ======== REMARKS (A42: same remarks the admin sheet shows) ======== */}
+                  <div style={RC.remarkSection}>
+                    <div style={RC.remarkTitle}>Class Teacher&apos;s Remark</div>
+                    <div style={RC.remarkText}>
+                      {data.teacherRemark || <span style={{ color: "#9ca3af" }}>No remark entered.</span>}
                     </div>
-                  )}
+                  </div>
+                  <div style={RC.remarkSection}>
+                    <div style={RC.remarkTitle}>Principal&apos;s Comment</div>
+                    <div style={RC.remarkText}>
+                      {data.principalRemark || <span style={{ color: "#9ca3af" }}>No comment entered.</span>}
+                    </div>
+                  </div>
+
+                  {/* ======== ATTENDANCE (A42: real figures from the Attendance module) ======== */}
+                  <div style={{
+                    background: "#fffbeb", border: "1px solid #fde68a",
+                    borderRadius: 4, padding: "3px 8px", fontSize: 9, marginBottom: 4, color: "#92400e",
+                  }}>
+                    {(() => {
+                      const att = data.attendance
+                      const opened = att?.daysOpened || 0
+                      const hasMarks = !!att && att.present + att.absent + att.late > 0
+                      if (hasMarks) {
+                        return (
+                          <>
+                            <strong>Attendance:</strong> Present {att!.present}
+                            {att!.late > 0 ? ` · Late ${att!.late}` : ''} · Absent {att!.absent}
+                            {opened > 0 ? ` — out of ${opened} days school opened` : ''}
+                          </>
+                        )
+                      }
+                      return (
+                        <>
+                          <strong>Attendance:</strong>{' '}
+                          {opened > 0 ? `School Opened for ${opened} days` : 'No attendance record for this term'}
+                        </>
+                      )
+                    })()}
+                  </div>
 
                   {/* ======== GRADING KEY ======== */}
                   <div style={RC.gradingKeyBox}>

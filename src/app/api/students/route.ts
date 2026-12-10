@@ -293,6 +293,93 @@ export async function PUT(request: Request) {
       }
     }
 
+    // ─── A42-B: NAME CHANGE CASCADE ───
+    // Scores, stored results, positions and remarks are linked to the student
+    // by NAME TEXT (ExamScore / StudentRecord / ClassPosition / remark tables
+    // carry no studentId), so renaming only the Student row used to orphan
+    // every score already entered under the old name and the report card
+    // would come out blank. When the name is changing, sweep every table
+    // that still carries the old name BEFORE updating the Student row:
+    // if anything below ever failed, a retry finds nothing left to sweep
+    // and simply completes the rename.
+    const newFullname = typeof data.fullname === "string" ? data.fullname : "";
+    if (newFullname && newFullname !== existing.fullname) {
+      const norm = (s: string) => (s || "").toLowerCase().replace(/\s+/g, " ").trim();
+      const oldFullname = existing.fullname;
+      const oldKey = norm(oldFullname);
+
+      // If ANOTHER student still bears the old name, restrict the sweep to
+      // this student's class so the other student's rows are untouched.
+      const twins = await db.student.findMany({
+        where: {
+          tenantId,
+          id: { not: id },
+          fullname: { equals: oldFullname, mode: "insensitive" },
+        },
+        select: { fullname: true },
+      });
+      const twinExists = twins.some((t) => norm(t.fullname) === oldKey);
+      const scope = twinExists ? { class: existing.class } : {};
+
+      // 1) Score rows — the report card subject list is linked by name only.
+      const scoreRows = await db.examScore.findMany({
+        where: { tenantId, fullname: { equals: oldFullname, mode: "insensitive" }, ...scope },
+        select: { id: true, fullname: true },
+      });
+      const scoreIds = scoreRows.filter((r) => norm(r.fullname) === oldKey).map((r) => r.id);
+      if (scoreIds.length) {
+        await db.examScore.updateMany({ where: { id: { in: scoreIds } }, data: { fullname: newFullname } });
+      }
+
+      // 2) Stored term results — average / passed / failed on the report
+      //    card and performance table.
+      const recRows = await db.studentRecord.findMany({
+        where: { tenantId, fullname: { equals: oldFullname, mode: "insensitive" }, ...scope },
+        select: { id: true, fullname: true },
+      });
+      const recIds = recRows.filter((r) => norm(r.fullname) === oldKey).map((r) => r.id);
+      if (recIds.length) {
+        await db.studentRecord.updateMany({ where: { id: { in: recIds } }, data: { fullname: newFullname } });
+      }
+
+      // 3) Class positions — broadsheet and the report card position line.
+      const posRows = await db.classPosition.findMany({
+        where: { tenantId, fullname: { equals: oldFullname, mode: "insensitive" }, ...scope },
+        select: { id: true, fullname: true },
+      });
+      const posIds = posRows.filter((r) => norm(r.fullname) === oldKey).map((r) => r.id);
+      if (posIds.length) {
+        await db.classPosition.updateMany({ where: { id: { in: posIds } }, data: { fullname: newFullname } });
+      }
+
+      // 4) Report card remarks (teacher + principal).
+      const tRemarkRows = await db.teacherRemark.findMany({
+        where: { tenantId, studentName: { equals: oldFullname, mode: "insensitive" } },
+        select: { id: true, studentName: true },
+      });
+      const tRemarkIds = tRemarkRows.filter((r) => norm(r.studentName || "") === oldKey).map((r) => r.id);
+      if (tRemarkIds.length) {
+        await db.teacherRemark.updateMany({ where: { id: { in: tRemarkIds } }, data: { studentName: newFullname } });
+      }
+      const pRemarkRows = await db.principalRemark.findMany({
+        where: { tenantId, studentName: { equals: oldFullname, mode: "insensitive" } },
+        select: { id: true, studentName: true },
+      });
+      const pRemarkIds = pRemarkRows.filter((r) => norm(r.studentName || "") === oldKey).map((r) => r.id);
+      if (pRemarkIds.length) {
+        await db.principalRemark.updateMany({ where: { id: { in: pRemarkIds } }, data: { studentName: newFullname } });
+      }
+
+      // 5) ID-linked records — the data already follows the student, only
+      //    the display name stored on each row needs refreshing.
+      await db.attendanceRecord.updateMany({ where: { tenantId, studentId: id }, data: { studentName: newFullname } });
+      await db.cbtAttempt.updateMany({ where: { tenantId, studentId: id }, data: { studentName: newFullname } });
+      await db.submission.updateMany({ where: { tenantId, studentId: id }, data: { studentName: newFullname } });
+      await db.payment.updateMany({ where: { tenantId, studentId: id }, data: { studentName: newFullname } });
+      // Student login display name.
+      await db.user.updateMany({ where: { tenantId, studentId: id }, data: { username: newFullname } });
+    }
+
     const student = await db.student.update({
       where: { id },
       data: {

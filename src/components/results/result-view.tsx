@@ -234,6 +234,13 @@ function fmt(n: number): string {
   return Number.isInteger(n) ? String(n) : parseFloat(n.toFixed(1)).toString();
 }
 
+/* A42: averages and percentages print at exactly 2 decimal places
+   (e.g. 53.33) everywhere on the report card, matching the stored value. */
+function fmt2(n: number): string {
+  if (!Number.isFinite(n)) return "0.00";
+  return n.toFixed(2);
+}
+
 const TERM_CARDS = [
   { term: "First Term", gradient: "from-emerald-600 to-teal-700", accent: "border-emerald-200" },
   { term: "Second Term", gradient: "from-amber-600 to-orange-700", accent: "border-amber-200" },
@@ -1036,9 +1043,13 @@ export default function ResultView() {
     setCumulativeData({}); setCumulativeInfo(null); setSubjectRanks({});
     try {
       const params = new URLSearchParams({ session: selectedSession, class: selectedClass, term: selectedTerm, fullname: record.fullname });
-      const [scoreRes, studentRes, teacherRemarkRes, principalRemarkRes, signaturesRes, resumptionRes] = await Promise.all([
-        fetch(`/api/exams?${params}`), fetch(`/api/students?q=${encodeURIComponent(record.fullname)}`),
-        fetch("/api/settings?type=teacher-remarks"), fetch("/api/settings?type=principal-remarks"),
+      const [scoreRes, studentRes, remarksRes, signaturesRes, resumptionRes] = await Promise.all([
+        /* A42: countable=1 -> same subject rule as /api/results/compute, so
+           the subject list printed here, the stored average and the
+           passed/failed counts always agree */
+        fetch(`/api/exams?${params}&countable=1`), fetch(`/api/students?q=${encodeURIComponent(record.fullname)}`),
+        /* A42: ONE remark lookup (same rule the student portal uses) */
+        fetch(`/api/results/remarks?${params}`),
         fetch("/api/settings?type=signatures"), fetch("/api/settings?type=resumptions"),
       ]);
 
@@ -1117,32 +1128,16 @@ export default function ResultView() {
         setStudentData(matched);
       }
 
-      if (teacherRemarkRes.ok) {
-        const remarks = await teacherRemarkRes.json();
-        const studentName = (record.fullname || "").toLowerCase();
-        const found = remarks?.find((r: any) => {
-          const sessMatch = r.session === selectedSession || r.session?.trim() === selectedSession?.trim();
-          const rTerm = (r.term || "").trim().toLowerCase();
-          const sTerm = selectedTerm.trim().toLowerCase();
-          const termMatch = rTerm === sTerm || rTerm.includes(sTerm) || sTerm.includes(rTerm);
-          const studentMatch = !r.studentName || (r.studentName || "").toLowerCase() === studentName;
-          return sessMatch && termMatch && studentMatch;
-        });
-        setTeacherRemark(found?.remark || "");
-      }
-
-      if (principalRemarkRes.ok) {
-        const remarks = await principalRemarkRes.json();
-        const studentName = (record.fullname || "").toLowerCase();
-        const found = remarks?.find((r: any) => {
-          const sessMatch = r.session === selectedSession || r.session?.trim() === selectedSession?.trim();
-          const rTerm = (r.term || "").trim().toLowerCase();
-          const sTerm = selectedTerm.trim().toLowerCase();
-          const termMatch = rTerm === sTerm || rTerm.includes(sTerm) || sTerm.includes(rTerm);
-          const studentMatch = !r.studentName || (r.studentName || "").toLowerCase() === studentName;
-          return sessMatch && termMatch && studentMatch;
-        });
-        setPrincipalRemark(found?.remark || "");
+      /* A42: remarks come from the SAME normalized lookup the remarks dialog
+         and the student portal use (per-student rows only, exact session +
+         term). The old fuzzy find over ALL tenant rows could show a generic
+         bank remark for every student or miss saved remarks entirely. */
+      if (remarksRes.ok) {
+        const rj = await remarksRes.json();
+        if (rj?.success && rj?.data) {
+          setTeacherRemark(rj.data.teacherRemark || "");
+          setPrincipalRemark(rj.data.principalRemark || "");
+        }
       }
 
       if (signaturesRes.ok) {
@@ -1186,6 +1181,7 @@ export default function ResultView() {
                     class: selectedClass,
                     term: prevTermNames[tNum],
                     fullname: record.fullname,
+                    countable: "1",
                   });
                   const r = await fetch(`/api/exams?${p}`);
                   if (r.ok) {
@@ -1701,7 +1697,7 @@ export default function ResultView() {
                           <TableCell className="text-muted-foreground">{idx + 1}</TableCell>
                           <TableCell className="font-medium">{rec.fullname}</TableCell>
                           <TableCell className="text-center font-semibold">{rec.totalScore}</TableCell>
-                          <TableCell className="text-center">{fmt(rec.average)}</TableCell>
+                          <TableCell className="text-center">{fmt2(rec.average)}</TableCell>
                           <TableCell className="text-center"><Badge className={`${og.color} text-white`} variant="default">{og.grade}</Badge></TableCell>
                           <TableCell className="text-center">
                             <div className="flex flex-col items-center gap-0.5">
@@ -1995,7 +1991,7 @@ export default function ResultView() {
                                 </td>
                                 {/* Cumulative Average total */}
                                 <td className="cum-cell" style={{ ...RC.totalRow, background: "#dbeafe", color: "#1e40af", fontWeight: 700 }}>
-                                  {cumGrandAvg > 0 ? fmt(cumGrandAvg) : "—"}
+                                  {cumGrandAvg > 0 ? fmt2(cumGrandAvg) : "—"}
                                 </td>
                               </>
                             )}
@@ -2048,7 +2044,7 @@ export default function ResultView() {
                         <div style={RC.summaryCell}>
                           <div style={RC.summaryLabelInline}>Average</div>
                           <div style={RC.summaryValueInline}>
-                            {fmt(displayAverage)}
+                            {fmt2(displayAverage)}
                             {isCumulative && hasMissingTerms && (
                               <sup style={{ fontSize: 7, color: "#b45309", marginLeft: 2 }}>({termsUsedCount}T)</sup>
                             )}
@@ -2108,17 +2104,30 @@ export default function ResultView() {
                   {visibility.resumptionInfo && (
                     <div style={RC.resumptionBox}>
                       <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap" as const, gap: 4 }}>
+                        {/* A42: the attendance line now always prints. "Days
+                            opened" comes from the term info (Days school
+                            opened) and Present/Absent from the Attendance
+                            module registers — one status per day. */}
                         <span>
                           <strong>Attendance:</strong>{" "}
-                          {reportAttendance && reportAttendance.marked > 0 ? (
-                            <>
-                              Present <strong>{reportAttendance.present}</strong> &middot; Absent <strong>{reportAttendance.absent}</strong>
-                              {reportAttendance.late > 0 ? (<> &middot; Late <strong>{reportAttendance.late}</strong></>) : null}
-                              {" "}&middot; School Opened for <strong>{resumptionInfo?.noSchoolOpen || reportAttendance.daysOpened || "__"} days</strong>
-                            </>
-                          ) : (
-                            <>School Opened for <strong>{resumptionInfo?.noSchoolOpen || "__"} days</strong></>
-                          )}
+                          {(() => {
+                            const opened = resumptionInfo?.noSchoolOpen || reportAttendance?.daysOpened || 0;
+                            const att = reportAttendance;
+                            const hasMarks = !!att && att.present + att.absent + att.late > 0;
+                            if (hasMarks) {
+                              return (
+                                <>
+                                  Present <strong>{att!.present}</strong>
+                                  {att!.late > 0 ? (<> &middot; Late <strong>{att!.late}</strong></>) : null}
+                                  {" "}&middot; Absent <strong>{att!.absent}</strong>
+                                  {opened > 0 ? <> &mdash; out of <strong>{opened}</strong> days school opened</> : null}
+                                </>
+                              );
+                            }
+                            return (
+                              <>School Opened for <strong>{opened > 0 ? opened : "__"} days</strong></>
+                            );
+                          })()}
                         </span>
                         <span><strong>Next Term Begins:</strong> {resumptionInfo?.nextTerm || "__"}</span>
                       </div>

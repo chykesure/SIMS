@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import {
+  countableScores,
+  computeTermAttendance,
+  loadSubjectDeptMap,
+  pickStudentRemark,
+} from "@/lib/results-shared";
 
 function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
@@ -141,11 +147,13 @@ export async function GET(request: Request) {
       orderBy: [{ subject: "asc" }],
     });
 
-    // ── Filter out subjects where both CA and Exam are 0 ──
-    examScores = examScores.filter((sc) => {
-      const hasCa = (sc.firstCa > 0) || (sc.secondCa > 0) || (sc.thirdCa > 0);
-      const hasExam = sc.exam > 0;
-      return hasCa || hasExam;
+    // ── A42: ONE countable-subject rule (same as the compute API and the
+    // printed sheet): drop rows with no marks, keep the latest row per
+    // subject, exclude subjects outside the student's department.
+    const subjectDeptMap = await loadSubjectDeptMap(tenantId);
+    examScores = countableScores(examScores, {
+      studentDept: student.department,
+      subjectDeptMap,
     });
 
     if (examScores.length === 0) {
@@ -166,6 +174,9 @@ export async function GET(request: Request) {
           classPosition: null,
           overallPosition: null,
           totalStudents: 0,
+          teacherRemark: "",
+          principalRemark: "",
+          attendance: null,
         },
       });
     }
@@ -265,6 +276,31 @@ export async function GET(request: Request) {
       orderBy: { session: "desc" },
     });
 
+    // ── A42: report-card remarks for this student (same ONE lookup rule as
+    // the printed sheet — per-student rows only, exact session + term) ──
+    const [teacherRows, principalRows] = await Promise.all([
+      db.teacherRemark.findMany({
+        where: { tenantId, session: resultSession, term: resultTerm },
+        orderBy: { createdAt: "desc" },
+      }),
+      db.principalRemark.findMany({
+        where: { tenantId, session: resultSession, term: resultTerm },
+        orderBy: { createdAt: "desc" },
+      }),
+    ]);
+    const teacherRemark = pickStudentRemark(teacherRows, student.fullname, resultSession, resultTerm);
+    const principalRemark = pickStudentRemark(principalRows, student.fullname, resultSession, resultTerm);
+
+    // ── A42: term attendance for this student (same engine as the printed
+    // sheet) — "present out of days school opened" ──
+    const attendance = await computeTermAttendance({
+      tenantId,
+      session: resultSession,
+      term: resultTerm,
+      klass: student.class,
+      studentId: student.id,
+    });
+
     return NextResponse.json({
       success: true,
       data: {
@@ -290,6 +326,16 @@ export async function GET(request: Request) {
               percentage: studentRecord.percentage,
             }
           : null,
+        teacherRemark,
+        principalRemark,
+        attendance: {
+          present: attendance.present,
+          absent: attendance.absent,
+          late: attendance.late,
+          marked: attendance.marked,
+          daysOpened: attendance.daysOpened,
+          windowKnown: attendance.windowKnown,
+        },
         availableFilters: distinctSessions.map(s => ({ session: s.session, term: s.term })),
       },
     });

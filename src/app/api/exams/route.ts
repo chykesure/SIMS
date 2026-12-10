@@ -1,11 +1,18 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { countableScores, loadSubjectDeptMap, nameKey } from "@/lib/results-shared";
 
 function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
 }
 
 // GET /api/exams?session=xxx&class=xxx&term=xxx&fullname=xxx
+// A42: add &countable=1 to apply the report-card subject rule from
+// src/lib/results-shared.ts — drop rows with no marks, keep only the
+// latest row per subject, and exclude subjects whose department does not
+// match the student's department. The printed report sheet and the student
+// portal use this mode so the subject list on paper, the stored average
+// and the passed/failed counts always agree.
 export async function GET(request: Request) {
   try {
     const tenantId = getTenantId(request);
@@ -14,6 +21,7 @@ export async function GET(request: Request) {
     const cls = searchParams.get("class");
     const term = searchParams.get("term");
     const fullname = searchParams.get("fullname");
+    const countable = searchParams.get("countable") === "1";
 
     const where: Record<string, unknown> = { tenantId };
     if (session) where.session = session;
@@ -36,6 +44,24 @@ export async function GET(request: Request) {
         where,
         orderBy: { createdAt: "desc" },
       });
+    }
+
+    if (countable && Array.isArray(scores)) {
+      const subjectDeptMap = await loadSubjectDeptMap(tenantId);
+
+      // Resolve the student's department (name-normalized, class-scoped)
+      let studentDept = "";
+      if (fullname) {
+        const key = nameKey(fullname);
+        const candidates = await db.student.findMany({
+          where: { tenantId, ...(cls ? { class: cls } : {}) },
+          select: { fullname: true, department: true },
+        });
+        const hit = candidates.find((s) => nameKey(s.fullname) === key);
+        if (hit) studentDept = hit.department || "";
+      }
+
+      scores = countableScores(scores, { studentDept, subjectDeptMap });
     }
 
     return NextResponse.json(scores);

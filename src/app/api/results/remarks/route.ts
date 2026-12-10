@@ -1,10 +1,17 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { nameKey, pickStudentRemark } from "@/lib/results-shared";
 
 // --- Report card remarks: bulk read + bulk save -----------------------------
 // Powers the "Report Card Remarks" dialog on the Results page:
 //   GET  ?session=&term=&class=  -> every student of the class with their
 //                                   saved teacher/principal remark (grid tab)
+//   GET  ?session=&term=&class=&fullname=  -> A42 single-student mode:
+//                                   just that student's teacherRemark /
+//                                   principalRemark, using the ONE shared
+//                                   lookup rule (pickStudentRemark) so what
+//                                   the dialog saves is EXACTLY what the
+//                                   printed sheet and the student portal show
 //   POST { session, term, entries:[{ studentName, teacherRemark,
 //                                   principalRemark }] } -> upsert each row
 //
@@ -16,10 +23,7 @@ function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
 }
 
-/** Case/space-insensitive name key so "John Ojo" and "JOHN  OJO" match. */
-function nameKey(name: string): string {
-  return (name || "").toLowerCase().replace(/\s+/g, " ").trim();
-}
+// nameKey + pickStudentRemark come from @/lib/results-shared (A42)
 
 interface EntryInput {
   studentName?: string;
@@ -48,6 +52,34 @@ export async function GET(request: Request) {
       );
     }
 
+    const fullname = searchParams.get("fullname")?.trim() || "";
+
+    /* ---- A42: single-student mode (used by the printed report card) ---- */
+    if (fullname) {
+      const [teacherRows, principalRows] = await Promise.all([
+        db.teacherRemark.findMany({
+          where: { tenantId, session, term },
+          orderBy: { createdAt: "desc" },
+        }),
+        db.principalRemark.findMany({
+          where: { tenantId, session, term },
+          orderBy: { createdAt: "desc" },
+        }),
+      ]);
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          session,
+          term,
+          class: klass,
+          fullname,
+          teacherRemark: pickStudentRemark(teacherRows, fullname, session, term),
+          principalRemark: pickStudentRemark(principalRows, fullname, session, term),
+        },
+      });
+    }
+
     const [students, teacherRows, principalRows] = await Promise.all([
       db.student.findMany({
         where: { tenantId, class: klass },
@@ -57,12 +89,12 @@ export async function GET(request: Request) {
       db.teacherRemark.findMany({
         where: { tenantId, session, term },
         orderBy: { createdAt: "desc" },
-        select: { studentName: true, remark: true },
+        select: { studentName: true, remark: true, createdAt: true },
       }),
       db.principalRemark.findMany({
         where: { tenantId, session, term },
         orderBy: { createdAt: "desc" },
-        select: { studentName: true, remark: true },
+        select: { studentName: true, remark: true, createdAt: true },
       }),
     ]);
 
