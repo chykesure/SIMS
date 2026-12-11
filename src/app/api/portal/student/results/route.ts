@@ -4,8 +4,11 @@ import {
   countableScores,
   computeTermAttendance,
   loadSubjectDeptMap,
+  nameKey,
   pickStudentRemark,
 } from "@/lib/results-shared";
+// A46: live class + overall positions — no longer dependent on Recompute.
+import { computeLiveTermResults, liveKey } from "@/lib/live-results";
 
 function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
@@ -132,20 +135,26 @@ export async function GET(request: Request) {
     const session = searchParams.get("session") || "";
     const term = searchParams.get("term") || "";
 
-    // Build where clause for exam scores
+    // Build where clause for exam scores.
+    // A46: scores are stored by NAME TEXT (no student id), and the old exact
+    // match silently returned nothing when the register used "JOHN OJO" and
+    // the student list says "John  Ojo". Fetch the class register for the
+    // term, then keep this student's rows with the shared case/space-
+    // insensitive name key.
     const scoreWhere: Record<string, unknown> = {
       tenantId,
-      fullname: student.fullname,
       class: student.class,
     };
     if (session) scoreWhere.session = session;
     if (term) scoreWhere.term = term;
 
-    // Fetch exam scores
-    let examScores = await db.examScore.findMany({
+    // Fetch the class rows, then filter to this student (name-key match)
+    const classRows = await db.examScore.findMany({
       where: scoreWhere,
       orderBy: [{ subject: "asc" }],
     });
+    const selfKey = nameKey(student.fullname);
+    let examScores = classRows.filter((s) => nameKey(s.fullname) === selfKey);
 
     // ── A42: ONE countable-subject rule (same as the compute API and the
     // printed sheet): drop rows with no marks, keep the latest row per
@@ -164,6 +173,8 @@ export async function GET(request: Request) {
             fullname: student.fullname,
             class: student.class,
             regNo: student.regNo,
+            gender: student.gender || "",
+            department: student.department || "",
           },
           session: session || "",
           term: term || "",
@@ -175,6 +186,8 @@ export async function GET(request: Request) {
           overallPosition: null,
           totalStudents: 0,
           overallTotalStudents: 0,
+          nextTermBegins: "",
+          signature: null,
           teacherRemark: "",
           principalRemark: "",
           attendance: null,
@@ -191,7 +204,7 @@ export async function GET(request: Request) {
     const subjectsTaken = examScores.length;
     const average = subjectsTaken > 0 ? Math.round((totalScore / subjectsTaken) * 100) / 100 : 0;
 
-    // Fetch student record for position data
+    // Fetch student record for the on-screen percentage chip
     const studentRecord = await db.studentRecord.findFirst({
       where: {
         tenantId,
@@ -202,16 +215,35 @@ export async function GET(request: Request) {
       },
     });
 
-    // Fetch class position
-    const classPosition = await db.classPosition.findFirst({
-      where: {
-        tenantId,
-        fullname: student.fullname,
-        class: student.class,
-        session: resultSession,
-        term: resultTerm,
-      },
-    });
+    // ── A46: LIVE class + overall positions ─────────────────────────────
+    // Computed here from the real score rows of the WHOLE term (same rule as
+    // the Admin sheet), so the card never depends on a class having been
+    // recomputed — the old stored lookup printed "—" or "0th out of 12".
+    //   rank = 1 + number of students with a strictly better AVERAGE
+    //   class denominator  = active students in this class
+    //   overall denominator = active students in the WHOLE SCHOOL (58)
+    const live = await computeLiveTermResults(tenantId, resultSession, resultTerm);
+    const liveHit = live.byKey.get(liveKey(student.fullname, student.class));
+    const liveClassTotal =
+      live.classTotals.get((student.class || "").toLowerCase().trim()) || 0;
+    const classPosition = liveHit?.classPosition || null;
+    const overallPosition = liveHit?.overallPosition || null;
+    const totalStudents = liveClassTotal;
+    const overallTotalStudents = live.overallTotal;
+
+    // ── A46: resumption date + principal signature (the same sources the
+    // Admin printed sheet uses) so the student printout is IDENTICAL ──
+    const [resumption, principalSig] = await Promise.all([
+      db.resumption.findFirst({
+        where: { tenantId, session: resultSession, term: resultTerm },
+      }),
+      db.principalSignature.findFirst({ where: { tenantId } }),
+    ]);
+    const nextTermBegins =
+      resumption?.nextTermLabel || resumption?.nextTerm || "";
+    const signature = principalSig
+      ? { name: principalSig.name || "", imageUrl: principalSig.imageUrl || "" }
+      : null;
 
     // ============================================================
     // COMPUTE SUBJECT RANKS ON-THE-FLY
@@ -303,13 +335,6 @@ export async function GET(request: Request) {
       studentId: student.id,
     });
 
-    // A45 — Overall Position denominator: ACTIVE students in the WHOLE
-    // SCHOOL (the school's "out of 58"), exactly the live rule the
-    // Admin/Teacher results page uses, so both portals always agree.
-    const overallTotalStudents = await db.student.count({
-      where: { tenantId, status: "active" },
-    });
-
     return NextResponse.json({
       success: true,
       data: {
@@ -317,6 +342,8 @@ export async function GET(request: Request) {
           fullname: student.fullname,
           class: student.class,
           regNo: student.regNo,
+          gender: student.gender || "",      // A46: same info block as Admin
+          department: student.department || "", // A46
         },
         session: resultSession,
         term: resultTerm,
@@ -324,10 +351,12 @@ export async function GET(request: Request) {
         totalScore,
         average,
         subjectsTaken,
-        classPosition: studentRecord?.classPosition || classPosition?.position || null,
-        overallPosition: studentRecord?.overallPosition || classPosition?.overallPosition || null,
-        totalStudents: studentRecord?.totalStudents || classPosition?.totalStudents || 0,
+        classPosition,
+        overallPosition,
+        totalStudents,
         overallTotalStudents,
+        nextTermBegins, // A46: "Next Term Begins" line, same as Admin sheet
+        signature,      // A46: principal signature block, same as Admin sheet
         studentRecord: studentRecord
           ? {
               attendance: studentRecord.attendance,

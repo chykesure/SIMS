@@ -38,14 +38,13 @@ import {
   Printer,
   FileText,
   X,
-  MapPin,
-  Phone,
-  Mail,
-  Globe,
   GraduationCap,
   Loader2 as LoaderIcon,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+// A46 — THE ONE REPORT CARD: identical to the Admin printout.
+import ReportCardSheet, { buildPrintHTML } from '@/components/results/report-card-sheet'
+import { getReportCardVisibility, type ReportCardVisibility } from '@/lib/report-card-settings'
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -87,7 +86,7 @@ interface AttendanceSummary {
 }
 
 interface ResultsData {
-  student: { fullname: string; class: string; regNo: string }
+  student: { fullname: string; class: string; regNo: string; gender?: string; department?: string }
   session: string
   term: string
   scores: Score[]
@@ -102,6 +101,9 @@ interface ResultsData {
   teacherRemark: string
   principalRemark: string
   attendance: AttendanceSummary | null
+  /* A46: same card data the Admin sheet prints from */
+  nextTermBegins: string
+  signature: { name: string; imageUrl: string } | null
   availableFilters: FilterOption[]
 }
 
@@ -161,11 +163,6 @@ function getPositionSuffix(pos: number) {
   return 'th'
 }
 
-function ordinal(n: number): string {
-  const s = ["th", "st", "nd", "rd"];
-  const v = n % 100;
-  return n + (s[(v - 20) % 10] || s[v] || s[0]);
-}
 
 /* A45: every score figure prints at exactly 2 decimal places (53.33) —
    the same formatting the Admin/Teacher printed report card uses, so both
@@ -175,22 +172,12 @@ function fmt2(n: number | null | undefined): string {
   return Number.isFinite(v) ? v.toFixed(2) : "0.00"
 }
 
-function overallGrade(average: number): { grade: string; color: string } {
-  if (average >= 70) return { grade: "Excellent", color: "bg-emerald-600" }
-  if (average >= 60) return { grade: "Very Good", color: "bg-teal-600" }
-  if (average >= 50) return { grade: "Good", color: "bg-yellow-600" }
-  if (average >= 40) return { grade: "Pass", color: "bg-orange-600" }
-  return { grade: "Fail", color: "bg-red-600" }
-}
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } | null {
   const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
   return result ? { r: parseInt(result[1], 16), g: parseInt(result[2], 16), b: parseInt(result[3], 16) } : null;
 }
 
-function getInitials(name: string): string {
-  return name.split(" ").filter(Boolean).map((w) => w[0]).join("").toUpperCase().slice(0, 2);
-}
 
 const DEFAULT_SCHOOL_SETTINGS: SchoolSettings = {
   id: "",
@@ -231,148 +218,6 @@ function mapCaScores(score: { firstCa: number; secondCa: number; thirdCa: number
 /*  Report Card Styles                                                  */
 /* ------------------------------------------------------------------ */
 
-function buildRCStyles(primaryColor: string) {
-  const pc = primaryColor
-  const rgb = hexToRgb(pc) || { r: 130, g: 19, b: 41 }
-  const pcDark = `rgb(${Math.max(0, rgb.r - 20)}, ${Math.max(0, rgb.g - 20)}, ${Math.max(0, rgb.b - 20)})`
-  const pcLight = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.06)`
-  const pcMed = `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.12)`
-
-  return {
-    card: {
-      fontFamily: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif",
-      maxWidth: 780,
-      margin: "0 auto",
-      color: "#1a1a1a",
-      fontSize: 11,
-      lineHeight: 1.25,
-    } as React.CSSProperties,
-
-    header: {
-      background: `linear-gradient(135deg, ${pc} 0%, ${pcDark} 100%)`,
-      color: "white",
-      textAlign: "center" as const,
-      borderRadius: "6px 6px 0 0",
-      padding: "8px 16px 6px",
-    },
-    headerInner: {
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 12,
-    },
-    headerLogoBox: {
-      width: 52, height: 52, borderRadius: "50%",
-      border: "2px solid rgba(255,255,255,0.4)",
-      background: "rgba(255,255,255,0.1)",
-      display: "flex", alignItems: "center" as const, justifyContent: "center" as const,
-      flexShrink: 0, overflow: "hidden" as const,
-    },
-    headerLogoImg: { width: "100%", height: "100%", objectFit: "cover" as const },
-    headerLogoInitials: { fontSize: 18, fontWeight: 800, color: "rgba(255,255,255,0.9)" },
-    headerSchoolName: { fontSize: 18, fontWeight: 800, letterSpacing: 1.5, textTransform: "uppercase" as const, lineHeight: 1.15 },
-    headerMotto: { fontSize: 9, fontStyle: "italic" as const, opacity: 0.85, marginTop: 1 },
-    headerContactRow: {
-      display: "flex", flexWrap: "wrap" as const, gap: "2px 12px", justifyContent: "center" as const,
-      marginTop: 5, paddingTop: 5, borderTop: "1px solid rgba(255,255,255,0.2)", fontSize: 8, opacity: 0.8,
-    },
-    headerContactItem: { display: "inline-flex", alignItems: "center", gap: 3 },
-    headerContactIcon: { width: 10, height: 10, opacity: 0.7 },
-
-    reportTitle: {
-      fontSize: 9, background: pcMed, color: pc, padding: "3px 12px",
-      textAlign: "center" as const, fontWeight: 700, letterSpacing: 2, textTransform: "uppercase" as const,
-    },
-
-    body: {
-      border: "1px solid #e5e7eb", borderTop: "none",
-      borderRadius: "0 0 6px 6px", padding: "8px 10px 6px", background: "white",
-    },
-
-    infoGrid: {
-      display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "1px 12px",
-      padding: "5px 8px", background: pcLight,
-      border: `1px solid rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.1)`,
-      borderRadius: 5, marginBottom: 6, fontSize: 10,
-    },
-    infoLabel: { color: "#6b7280", fontSize: 9 },
-    infoValue: { fontWeight: 600, color: "#111827", fontSize: 10 },
-
-    tableWrapper: {
-      border: "1px solid #d1d5db", borderRadius: 4, overflow: "hidden" as const, marginBottom: 6,
-    },
-    table: { width: "100%", borderCollapse: "collapse" as const, fontSize: 10 },
-    th: {
-      background: pc, color: "white", padding: "3px 4px", textAlign: "center" as const,
-      fontWeight: 600, fontSize: 8, letterSpacing: 0.3, textTransform: "uppercase" as const,
-      borderRight: "1px solid rgba(255,255,255,0.15)",
-    },
-    thLeft: {
-      background: pc, color: "white", padding: "3px 6px", textAlign: "left" as const,
-      fontWeight: 600, fontSize: 8, letterSpacing: 0.3, textTransform: "uppercase" as const,
-    },
-    thLast: {
-      background: pc, color: "white", padding: "3px 6px", textAlign: "left" as const,
-      fontWeight: 600, fontSize: 8, letterSpacing: 0.3, textTransform: "uppercase" as const,
-      borderRight: "none",
-    },
-    td: { padding: "2px 4px", textAlign: "center" as const, borderBottom: "1px solid #f3f4f6", fontSize: 9 },
-    tdLeft: { padding: "2px 6px", textAlign: "left" as const, borderBottom: "1px solid #f3f4f6", fontWeight: 500, fontSize: 9 },
-    tdAlt: { padding: "2px 4px", textAlign: "center" as const, borderBottom: "1px solid #f3f4f6", fontSize: 9, background: pcLight },
-    tdAltLeft: { padding: "2px 6px", textAlign: "left" as const, borderBottom: "1px solid #f3f4f6", fontWeight: 500, fontSize: 9, background: pcLight },
-    totalRow: { padding: "2px 4px", fontWeight: 700, background: pcLight, fontSize: 9 },
-
-    summaryRow: {
-      display: "flex", gap: 0, marginBottom: 5, fontSize: 9,
-      border: `1px solid rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.12)`, borderRadius: 4, overflow: "hidden" as const,
-    },
-    summaryCell: {
-      flex: 1, textAlign: "center" as const, padding: "3px 4px", background: "white",
-      borderRight: `1px solid rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.08)`,
-    },
-    summaryCellLast: { flex: 1, textAlign: "center" as const, padding: "3px 4px", background: "white" },
-    summaryLabelInline: { fontSize: 7, color: "#6b7280", textTransform: "uppercase" as const, letterSpacing: 0.3 },
-    summaryValueInline: { fontSize: 13, fontWeight: 700, color: pc },
-
-    positionRow: { display: "flex", gap: 8, marginBottom: 5 },
-    positionBox: {
-      flex: 1, border: `1px solid ${pc}`, borderRadius: 4, padding: "4px 8px",
-      textAlign: "center" as const, background: pcLight,
-    },
-    positionLabel: { fontSize: 7, color: "#6b7280", textTransform: "uppercase" as const, letterSpacing: 0.3 },
-    positionValue: { fontSize: 18, fontWeight: 800, color: pc },
-    positionSub: { fontSize: 8, color: "#6b7280" },
-
-    remarkSection: {
-      border: `1px solid rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.1)`,
-      borderRadius: 4, padding: "5px 8px", marginBottom: 4, background: pcLight,
-    },
-    remarkTitle: { fontSize: 8, fontWeight: 700, color: pc, marginBottom: 1, textTransform: "uppercase" as const, letterSpacing: 0.5 },
-    remarkText: { fontSize: 9, color: "#374151", fontStyle: "italic" as const },
-
-    gradingKeyBox: {
-      border: "1px solid #e5e7eb", borderRadius: 4, padding: "3px 8px", background: "#f9fafb", marginBottom: 4,
-    },
-    gradingKeyTitle: { fontSize: 7, fontWeight: 700, color: "#374151", marginBottom: 1, textTransform: "uppercase" as const, letterSpacing: 0.3 },
-    gradingKeyGrid: { display: "flex", flexWrap: "wrap" as const, gap: "0 10px", fontSize: 7, color: "#4b5563" },
-
-    footerText: { fontSize: 7, color: "#9ca3af", textAlign: "center" as const, marginTop: 4, paddingTop: 4, borderTop: "1px solid #f3f4f6" },
-
-    photoContainer: {
-      width: 60, height: 60, borderRadius: 6, border: `2px solid ${pc}`,
-      overflow: "hidden" as const, display: "flex", alignItems: "center" as const,
-      justifyContent: "center" as const, background: pcLight, flexShrink: 0,
-    },
-    photoInitials: { fontSize: 20, fontWeight: 700, color: pc },
-
-    gradeBadge: (color: string): React.CSSProperties => ({
-      display: "inline-block", padding: "0px 5px", borderRadius: 3,
-      fontWeight: 600, fontSize: 9,
-      background: color.includes("emerald") ? "#d1fae5" : color.includes("teal") ? "#ccfbf1" : color.includes("cyan") ? "#cffafe" : color.includes("sky") ? "#e0f2fe" : color.includes("blue") ? "#dbeafe" : color.includes("indigo") ? "#e0e7ff" : color.includes("yellow") ? "#fef9c3" : color.includes("orange") ? "#ffedd5" : "#fee2e2",
-      color: color.includes("emerald") ? "#065f46" : color.includes("teal") ? "#0f766e" : color.includes("cyan") ? "#0e7490" : color.includes("sky") ? "#0369a1" : color.includes("blue") ? "#1d4ed8" : color.includes("indigo") ? "#4338ca" : color.includes("yellow") ? "#854d0e" : color.includes("orange") ? "#9a3412" : "#991b1b",
-    }),
-  }
-}
 
 /* ------------------------------------------------------------------ */
 /*  Component                                                          */
@@ -388,6 +233,12 @@ export function StudentResults() {
   const [reportOpen, setReportOpen] = useState(false)
   const [reportLoading, setReportLoading] = useState(false)
   const [schoolSettings, setSchoolSettings] = useState<SchoolSettings>(DEFAULT_SCHOOL_SETTINGS)
+  /* A46: the school's Report Card Display settings now apply to the student
+     printout too — the same toggles the Admin sheet honours. */
+  const visibility = useMemo(
+    () => getReportCardVisibility(tenant?.id ?? null),
+    [tenant?.id]
+  )
 
   const primaryColor = tenant?.primaryColor || '#821329'
 
@@ -466,52 +317,35 @@ export function StudentResults() {
     const printArea = document.getElementById("student-report-card-print-area")
     if (!printArea) return
 
-    const htmlContent = printArea.innerHTML
-    const studentName = data?.student?.fullname || "Student"
-    const pc = primaryColor
+    // A46: the SAME print pipeline as the Admin sheet — clone the card,
+    // swap the watermarks and print through the shared buildPrintHTML, so
+    // both printouts come out pixel-identical on A4.
+    const cloned = printArea.cloneNode(true) as HTMLElement
+    const screenWm = cloned.querySelector('[data-watermark-screen]')
+    if (screenWm) (screenWm as HTMLElement).style.display = 'none'
+    const printWm = cloned.querySelector('.watermark-overlay')
+    if (printWm) (printWm as HTMLElement).style.display = 'block'
 
+    const htmlContent = cloned.innerHTML
+    const studentName = data?.student?.fullname || "Student"
     const printWindow = window.open("", "_blank", "width=800,height=1000")
-    if (!printWindow) return
-    printWindow.document.write(`<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <title>Report Card - ${studentName}</title>
-  <style>
-    @page { size: A4 portrait; margin: 6mm 8mm; }
-    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { width: 210mm; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #000; background: #fff; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; font-size: 10pt; line-height: 1.2; }
-    table { width: 100%; border-collapse: collapse; page-break-inside: auto; }
-    thead { display: table-header-group; }
-    tr { page-break-inside: avoid; }
-    th, td { border: 1px solid #bbb !important; padding: 2pt 3pt !important; font-size: 8pt !important; text-align: center; }
-    th { background-color: ${pc} !important; color: #fff !important; font-weight: 600; font-size: 7pt !important; text-transform: uppercase; }
-    div, span { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-    body { overflow: hidden; }
-    img { max-width: 55px !important; max-height: 55px !important; }
-  </style>
-</head>
-<body>${htmlContent}</body>
-</html>`)
+    if (!printWindow) { alert("Please allow pop-ups to print the report card"); return }
+    printWindow.document.write(buildPrintHTML(htmlContent, tenant?.primaryColor ?? null, studentName))
     printWindow.document.close()
     printWindow.focus()
-    setTimeout(() => { printWindow.print(); }, 300)
+
+    const images = printWindow.document.querySelectorAll("img")
+    let imagesLoaded = 0
+    let printCalled = false
+    const tryPrint = () => { if (printCalled) return; printCalled = true; printWindow.print() }
+    const checkAllLoaded = () => { imagesLoaded++; if (imagesLoaded >= images.length) setTimeout(tryPrint, 600) }
+    if (images.length === 0) { setTimeout(tryPrint, 600) }
+    else {
+      images.forEach((img) => { if ((img as HTMLImageElement).complete) checkAllLoaded(); else { img.addEventListener("load", checkAllLoaded); img.addEventListener("error", checkAllLoaded) } })
+      setTimeout(() => { if (!printCalled) tryPrint() }, 5000)
+    }
     printWindow.addEventListener("afterprint", () => printWindow.close())
   }
-
-
-  const RC = buildRCStyles(primaryColor)
-
-  /* ===== CA column totals for report card ===== */
-  const caColumnTotals = useMemo(() => {
-    if (!data || data.scores.length === 0) return new Array(caCount).fill(0) as number[]
-    const totals: number[] = new Array(caCount).fill(0)
-    data.scores.forEach((sc) => {
-      const mapped = mapCaScores(sc, caCount)
-      mapped.forEach((val, i) => { totals[i] += val || 0 })
-    })
-    return totals.map(t => parseFloat(t.toFixed(1)))
-  }, [data, caCount])
 
   if (error) {
     return (
@@ -858,265 +692,44 @@ export function StudentResults() {
           </div>
 
           <div id="student-report-card-print-area" style={{ fontFamily: "'Segoe UI', Arial, sans-serif", color: "#000", background: "#fff", position: "relative" }}>
+            {/* A46: ONE shared report card — the EXACT same sheet the Admin
+                portal prints (same component, styles, live positions, 2-dp
+                figures, attendance days, Grade, remarks, resumption date and
+                principal signature). See report-card-sheet.tsx. */}
             {reportLoading ? (
               <div className="flex items-center justify-center py-16"><LoaderIcon className="h-7 w-7 animate-spin text-muted-foreground" /></div>
             ) : data && data.scores.length > 0 ? (
-              <div style={RC.card}>
-                {/* ======== HEADER ======== */}
-                <div style={RC.header}>
-                  <div style={RC.headerInner}>
-                    <div style={RC.headerLogoBox}>
-                      {tenant?.logo ? (
-                        <img src={tenant.logo} alt="School logo" style={RC.headerLogoImg} />
-                      ) : (
-                        <span style={RC.headerLogoInitials}>{getInitials(tenant?.name || "School")}</span>
-                      )}
-                    </div>
-                    <div>
-                      <div style={RC.headerSchoolName}>{tenant?.name || "School Name"}</div>
-                      {tenant?.motto && <div style={RC.headerMotto}>&ldquo;{tenant.motto}&rdquo;</div>}
-                    </div>
-                  </div>
-                  {(tenant?.address || tenant?.phone || tenant?.email) && (
-                    <div style={RC.headerContactRow}>
-                      {tenant?.address && (
-                        <span style={RC.headerContactItem}>
-                          <MapPin style={RC.headerContactIcon} />{tenant.address}{tenant?.state ? `, ${tenant.state}` : ''}
-                        </span>
-                      )}
-                      {tenant?.phone && (
-                        <span style={RC.headerContactItem}><Phone style={RC.headerContactIcon} />{tenant.phone}</span>
-                      )}
-                      {tenant?.email && (
-                        <span style={RC.headerContactItem}><Mail style={RC.headerContactIcon} />{tenant.email}</span>
-                      )}
-                      {tenant?.website && (
-                        <span style={RC.headerContactItem}><Globe style={RC.headerContactIcon} />{tenant.website}</span>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Title bar */}
-                <div style={RC.reportTitle}>
-                  {data.term} Report Card &mdash; {data.session}
-                </div>
-
-                <div style={RC.body}>
-                  {/* ======== INFO + PHOTO ======== */}
-                  <div style={{ display: "flex", gap: 10, marginBottom: 5, alignItems: "flex-start" }}>
-                    <div style={RC.photoContainer}>
-                      {user?.imageUrl ? (
-                        <img src={user.imageUrl} alt="passport" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                      ) : (
-                        <span style={RC.photoInitials}>{getInitials(data.student.fullname)}</span>
-                      )}
-                    </div>
-                    <div style={{ ...RC.infoGrid, flex: 1 }}>
-                      <div><span style={RC.infoLabel}>Name:</span> <span style={RC.infoValue}>{data.student.fullname}</span></div>
-                      <div><span style={RC.infoLabel}>Reg No:</span> <span style={RC.infoValue}>{data.student.regNo}</span></div>
-                      <div><span style={RC.infoLabel}>Class:</span> <span style={RC.infoValue}>{data.student.class}</span></div>
-                      <div><span style={RC.infoLabel}>Session:</span> <span style={RC.infoValue}>{data.session}</span></div>
-                      <div><span style={RC.infoLabel}>Term:</span> <span style={RC.infoValue}>{data.term}</span></div>
-                      <div><span style={RC.infoLabel}>No. in Class:</span> <span style={RC.infoValue}>{data.totalStudents}</span></div>
-                    </div>
-                  </div>
-
-                  {/* ======== SUBJECT TABLE ======== */}
-                  <div style={RC.tableWrapper}>
-                    <table style={RC.table}>
-                      <thead>
-                        <tr>
-                          <th style={{ ...RC.th, width: 22 }}>#</th>
-                          <th style={RC.thLeft}>Subject</th>
-                          {caLabels.map((label, i) => (
-                            <th key={`ca-h-rc-${i}`} style={RC.th}>{label}</th>
-                          ))}
-                          <th style={RC.th}>{schoolSettings.examLabel}</th>
-                          <th style={RC.th}>Total</th>
-                          <th style={RC.th}>Grade</th>
-                          <th style={RC.th}>Position</th>
-                          <th style={RC.thLast}>Remark</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.scores.map((sc, idx) => {
-                          const isAlt = idx % 2 === 1
-                          const mappedCa = mapCaScores(sc, caCount)
-                          return (
-                            <tr key={sc.id}>
-                              <td style={isAlt ? RC.tdAlt : RC.td}>{idx + 1}</td>
-                              <td style={isAlt ? RC.tdAltLeft : RC.tdLeft}>{sc.subject}</td>
-                              {mappedCa.map((val, i) => (
-                                <td key={`ca-rc-${i}`} style={isAlt ? RC.tdAlt : RC.td}>{val}</td>
-                              ))}
-                              <td style={isAlt ? RC.tdAlt : RC.td}>{sc.exam}</td>
-                              <td style={{ ...(isAlt ? RC.tdAlt : RC.td), fontWeight: 700 }}>{fmt2(sc.total)}</td>
-                              <td style={isAlt ? RC.tdAlt : RC.td}>
-                                <span style={RC.gradeBadge(getGradeColor(sc.grade))}>{sc.grade}</span>
-                              </td>
-                              <td style={isAlt ? RC.tdAlt : RC.td}>
-                                {sc.position ? (
-                                  <span style={{ fontWeight: 700, fontSize: 9, color: sc.position <= 3 ? "#1e40af" : "#374151" }}>
-                                    {ordinal(sc.position)}
-                                  </span>
-                                ) : "—"}
-                              </td>
-                              <td style={{ ...(isAlt ? RC.tdAlt : RC.td), textAlign: "left", fontSize: 8 }}>{sc.remark || "—"}</td>
-                            </tr>
-                          )
-                        })}
-                        {/* TOTAL ROW */}
-                        <tr>
-                          <td style={{ ...RC.totalRow, textAlign: "left", borderRight: "none" }} colSpan={2}>TOTAL</td>
-                          {caColumnTotals.map((t, i) => (
-                            <td key={`ca-tot-rc-${i}`} style={RC.totalRow}>{t}</td>
-                          ))}
-                          <td style={RC.totalRow}>{data.scores.reduce((s, e) => s + (e.exam || 0), 0)}</td>
-                          <td style={{ ...RC.totalRow, fontWeight: 800, color: primaryColor }}>{fmt2(data.totalScore)}</td>
-                          <td style={RC.totalRow}></td>
-                          <td style={RC.totalRow}></td>
-                          <td style={RC.totalRow}></td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Subjects taken line */}
-                  <div style={{ fontSize: 8, color: "#374151", marginBottom: 4, fontStyle: "italic" }}>
-                    Subjects Taken: {data.subjectsTaken} | Total Obtainable: {schoolSettings.totalMax * data.subjectsTaken} | Obtained: {fmt2(data.totalScore)}
-                  </div>
-
-                  {/* ======== SUMMARY ======== */}
-                  <div style={RC.summaryRow}>
-                    <div style={RC.summaryCell}>
-                      <div style={RC.summaryLabelInline}>Total Score</div>
-                      <div style={RC.summaryValueInline}>{fmt2(data.totalScore)}</div>
-                    </div>
-                    <div style={RC.summaryCell}>
-                      <div style={RC.summaryLabelInline}>Average</div>
-                      <div style={RC.summaryValueInline}>{Number(data.average).toFixed(2)}</div>
-                    </div>
-                    <div style={RC.summaryCell}>
-                      <div style={RC.summaryLabelInline}>Grade</div>
-                      <div style={{ fontSize: 11, fontWeight: 700 }}>
-                        <span style={{
-                          background: overallGrade(data.average).color, color: "white",
-                          padding: "1px 8px", borderRadius: 10, fontSize: 9, fontWeight: 600,
-                        }}>
-                          {overallGrade(data.average).grade}
-                        </span>
-                      </div>
-                    </div>
-                    <div style={RC.summaryCell}>
-                      <div style={RC.summaryLabelInline}>Passed</div>
-                      <div style={{ ...RC.summaryValueInline, color: "#059669", fontSize: 12 }}>
-                        {data.scores.filter(s => s.total >= 40).length}
-                      </div>
-                    </div>
-                    <div style={RC.summaryCellLast}>
-                      <div style={RC.summaryLabelInline}>Failed</div>
-                      <div style={{ ...RC.summaryValueInline, color: "#dc2626", fontSize: 12 }}>
-                        {data.scores.filter(s => s.total < 40).length}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* ======== POSITION ======== */}
-                  <div style={RC.positionRow}>
-                    <div style={RC.positionBox}>
-                      <div style={RC.positionLabel}>Class Position</div>
-                      <div style={RC.positionValue}>
-                        {data.classPosition ? ordinal(data.classPosition) : "—"}
-                      </div>
-                      <div style={RC.positionSub}>out of {data.totalStudents}</div>
-                    </div>
-                    <div style={{
-                      ...RC.positionBox,
-                      borderColor: "#b45309",
-                      background: "#fffbeb",
-                    }}>
-                      <div style={RC.positionLabel}>Overall Position</div>
-                      <div style={{ ...RC.positionValue, color: "#b45309" }}>
-                        {data.overallPosition ? ordinal(data.overallPosition) : "—"}
-                      </div>
-                      <div style={RC.positionSub}>out of {data.overallTotalStudents || data.totalStudents} in school</div>
-                    </div>
-                  </div>
-
-                  {/* ======== REMARKS (A42: same remarks the admin sheet shows) ======== */}
-                  <div style={RC.remarkSection}>
-                    <div style={RC.remarkTitle}>Class Teacher&apos;s Remark</div>
-                    <div style={RC.remarkText}>
-                      {data.teacherRemark || <span style={{ color: "#9ca3af" }}>No remark entered.</span>}
-                    </div>
-                  </div>
-                  <div style={RC.remarkSection}>
-                    <div style={RC.remarkTitle}>Principal&apos;s Comment</div>
-                    <div style={RC.remarkText}>
-                      {data.principalRemark || <span style={{ color: "#9ca3af" }}>No comment entered.</span>}
-                    </div>
-                  </div>
-
-                  {/* ======== ATTENDANCE (A42: real figures from the Attendance module) ======== */}
-                  <div style={{
-                    background: "#fffbeb", border: "1px solid #fde68a",
-                    borderRadius: 4, padding: "3px 8px", fontSize: 9, marginBottom: 4, color: "#92400e",
-                  }}>
-                    {(() => {
-                      const att = data.attendance
-                      const opened = att?.daysOpened || 0
-                      const hasMarks = !!att && att.present + att.absent + att.late > 0
-                      if (hasMarks) {
-                        return (
-                          <>
-                            <strong>Attendance:</strong> Present {att!.present}
-                            {att!.late > 0 ? ` · Late ${att!.late}` : ''} · Absent {att!.absent}
-                            {opened > 0 ? ` — out of ${opened} days school opened` : ''}
-                          </>
-                        )
-                      }
-                      return (
-                        <>
-                          <strong>Attendance:</strong>{' '}
-                          {opened > 0 ? `School Opened for ${opened} days` : 'No attendance record for this term'}
-                        </>
-                      )
-                    })()}
-                  </div>
-
-                  {/* ======== GRADING KEY ======== */}
-                  <div style={RC.gradingKeyBox}>
-                    <div style={RC.gradingKeyTitle}>Grading Key</div>
-                    {data.student.class?.toUpperCase().startsWith("JSS") ? (
-                      <div style={RC.gradingKeyGrid}>
-                        <span><strong>A:</strong> 70-100 (Excellent)</span>
-                        <span><strong>B:</strong> 60-69 (V.Good)</span>
-                        <span><strong>C:</strong> 50-59 (Good)</span>
-                        <span><strong>P:</strong> 40-49 (Pass)</span>
-                        <span><strong>F:</strong> 0-39 (Fail)</span>
-                      </div>
-                    ) : (
-                      <div style={RC.gradingKeyGrid}>
-                        <span><strong>A1:</strong> 75-100</span>
-                        <span><strong>B2:</strong> 70-74</span>
-                        <span><strong>B3:</strong> 65-69</span>
-                        <span><strong>C4:</strong> 60-64</span>
-                        <span><strong>C5:</strong> 55-59</span>
-                        <span><strong>C6:</strong> 50-54</span>
-                        <span><strong>D7:</strong> 45-49</span>
-                        <span><strong>E8:</strong> 40-44</span>
-                        <span><strong>F9:</strong> 0-39</span>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Footer */}
-                  <div style={RC.footerText}>
-                    Generated from {tenant?.name || "School Management System"} &middot; {new Date().toLocaleDateString("en-NG", { year: "numeric", month: "long", day: "numeric" })}
-                  </div>
-                </div>
-              </div>
+              <ReportCardSheet
+                tenant={tenant}
+                session={data.session}
+                term={data.term}
+                student={{
+                  fullname: data.student.fullname,
+                  regNo: data.student.regNo,
+                  gender: data.student.gender,
+                  department: data.student.department,
+                  klass: data.student.class,
+                  photoUrl: user?.imageUrl || null,
+                }}
+                scores={data.scores}
+                caCount={caCount}
+                caLabels={caLabels}
+                examLabel={schoolSettings.examLabel}
+                totalMax={schoolSettings.totalMax}
+                classPosition={data.classPosition}
+                classTotal={data.totalStudents}
+                overallPosition={data.overallPosition}
+                overallTotal={data.overallTotalStudents || 0}
+                teacherRemark={data.teacherRemark}
+                principalRemark={data.principalRemark}
+                attendance={data.attendance ? { present: data.attendance.present, absent: data.attendance.absent, late: data.attendance.late, daysOpened: data.attendance.daysOpened } : null}
+                noSchoolDays={data.attendance?.daysOpened || 0}
+                nextTermBegins={data.nextTermBegins || ""}
+                signature={data.signature}
+                footerText={`Generated from ${tenant?.name || "School Management System"} · ${new Date().toLocaleDateString("en-NG", { year: "numeric", month: "long", day: "numeric" })}`}
+                showWatermark={!!tenant?.logo}
+                visibility={visibility}
+              />
             ) : (
               <p className="py-8 text-center text-muted-foreground">No results available to generate report card.</p>
             )}

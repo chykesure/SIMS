@@ -1,6 +1,9 @@
 //src/app/api/results/route.ts
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+// A46: live figures — report cards / lists may no longer show stale or
+// record-only stored values (see src/lib/live-results.ts for the why).
+import { computeLiveTermResults, liveKey } from "@/lib/live-results";
 
 function getTenantId(request: Request): string {
   return request.headers.get("x-tenant-id") || "";
@@ -26,6 +29,55 @@ export async function GET(request: Request) {
       where,
       orderBy: { classPosition: "asc" },
     });
+
+    // ── A46: LIVE MERGE ─────────────────────────────────────────────────
+    // When the caller asks for a class + term (the Results list, the report
+    // card and the broadsheet all do), every row is re-derived from the
+    // ACTUAL score rows with the same countable rule the printed sheet uses,
+    // then ranked live (class + whole school). Fixes:
+    //   a) "Overall: 0th out of 12" for classes not recomputed yet — the
+    //      rank and the "out of N in school" figure are now always live;
+    //   b) grade/average shown with NO subject rows (record-only imports) —
+    //      a student without countable score rows now prints 0 / "—";
+    //   c) stale stored averages after scores were edited without recompute.
+    const liveReady = !!(session && cls && term);
+    if (liveReady) {
+      const live = await computeLiveTermResults(tenantId, session as string, term as string);
+      const classTotal = live.classTotals.get((cls as string).toLowerCase().trim()) || 0;
+      for (const rec of records) {
+        const hit = live.byKey.get(liveKey(rec.fullname, rec.class || (cls as string)));
+        if (hit) {
+          rec.totalScore = hit.totalScore;
+          rec.average = hit.average;
+          rec.percentage = hit.average;
+          rec.subjectsTaken = hit.subjectsTaken;
+          rec.subjectsPassed = hit.subjectsPassed;
+          rec.subjectsFailed = hit.subjectsFailed;
+          rec.classPosition = hit.classPosition;
+          rec.overallPosition = hit.overallPosition;
+          rec.totalStudents = classTotal;
+        } else {
+          // Ghost row (stored record without subject score rows): blank the
+          // stored figures so no card can ever print a grade with no subjects.
+          rec.totalScore = 0;
+          rec.average = 0;
+          rec.percentage = 0;
+          rec.subjectsTaken = 0;
+          rec.subjectsPassed = 0;
+          rec.subjectsFailed = 0;
+          rec.classPosition = 0;
+          rec.overallPosition = 0;
+          rec.totalStudents = classTotal;
+        }
+        // School-wide denominator for the "out of N in school" chips.
+        (rec as unknown as { overallTotal: number }).overallTotal = live.overallTotal;
+      }
+      records.sort(
+        (a, b) =>
+          (a.classPosition || 9999) - (b.classPosition || 9999) ||
+          a.fullname.localeCompare(b.fullname)
+      );
+    }
 
     return NextResponse.json(records);
   } catch (error: unknown) {
