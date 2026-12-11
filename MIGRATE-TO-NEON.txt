@@ -1,0 +1,168 @@
+==============================================================================
+CHYKSYS SIMS - MIGRATE THE DATABASE FROM SUPABASE TO NEON (A47)
+==============================================================================
+Your app is currently limited by Supabase's shared pooler: a free Supabase
+project allows a hard maximum of 15 pooled connections (EMAXCONNSESSION:
+"pool_size 15"). Neon's pooled endpoint is a built-in PgBouncer made for
+serverless apps and does not have that 15-client ceiling, so the connection
+problems disappear at the platform level. Your new Neon project
+("my-first-project", branch "production", Launch plan, AWS US East 2) is ready
+to receive the data.
+
+WHAT YOU NEED
+-------------
+  - Your Supabase database password (Project Settings -> Database; use
+    "Reset database password" if you do not remember it).
+  - Your Neon role + password (shown in the Neon "Connect" dialog; you can
+    reset the password under Roles if needed).
+  - About 20 quiet minutes, once.
+
+THE 5 STEPS IN ONE LOOK
+-----------------------
+  1. Copy your two Neon connection strings.
+  2. Install PostgreSQL client tools (one-time, gives pg_dump + pg_restore).
+  3. Dump Supabase into a file.
+  4. Restore that file into Neon.
+  5. Point the app at Neon (.env + Netlify), rebuild, smoke-test.
+Supabase is NEVER modified, so rollback is just putting the old URLs back.
+
+------------------------------------------------------------------------------
+STEP 0 - PICK A QUIET WINDOW (IMPORTANT)
+------------------------------------------------------------------------------
+Nobody should be entering scores, attendance or remarks while you dump. Data
+typed after the dump but before the switch will NOT travel. Do it after school
+hours; the dump itself takes seconds for your data size.
+
+------------------------------------------------------------------------------
+STEP 1 - GET THE TWO NEON CONNECTION STRINGS
+------------------------------------------------------------------------------
+Neon console -> project "my-first-project" -> Dashboard -> "Connect" button
+(choose Prisma as the framework if asked - it shows both variants ready-made).
+You need BOTH, and they differ only by "-pooler" in the host:
+
+  POOLED (the app will use this - DATABASE_URL):
+    postgresql://USER:PASSWORD@ep-XXXXX-pooler.aws-us-east-2.aws.neon.tech/neondb?sslmode=require
+
+  DIRECT (one-time restore + future migrations - DIRECT_URL):
+    postgresql://USER:PASSWORD@ep-XXXXX.aws-us-east-2.aws.neon.tech/neondb?sslmode=require
+
+Copy them exactly as shown. Keep the trailing ?sslmode=require.
+
+------------------------------------------------------------------------------
+STEP 2 - INSTALL POSTGRESQL CLIENT TOOLS ON YOUR PC (ONE-TIME)
+------------------------------------------------------------------------------
+In PowerShell:
+    winget install PostgreSQL.PostgreSQL.16
+Then CLOSE and REOPEN PowerShell (so PATH updates), and check:
+    pg_dump --version
+If winget is unavailable, download the Windows x64 binaries from
+https://www.enterprisedb.com/download-postgresql-binaries and use the full
+path to bin\pg_dump.exe / bin\pg_restore.exe in the commands below.
+
+------------------------------------------------------------------------------
+STEP 3 - DUMP SUPABASE
+------------------------------------------------------------------------------
+Get the SESSION POOLER string from Supabase -> Project Settings -> Database ->
+Connection string -> "Session pooler" (port 5432). It looks like:
+    postgresql://postgres.<project-ref>:PASSWORD@aws-0-<region>.pooler.supabase.com:5432/postgres
+Do NOT use the transaction pooler (port 6543) for the dump.
+
+In PowerShell, inside your project folder
+C:\Users\Pascal\Documents\mypro\schooldesk-clean, run ONE line (put your real
+project-ref, region and password in):
+    pg_dump --schema=public --no-owner --no-privileges --format=custom --file=sims-backup.dump "postgresql://postgres.PROJECT-REF:YOUR-SUPABASE-PASSWORD@aws-0-REGION.pooler.supabase.com:5432/postgres"
+
+Result: sims-backup.dump in the project folder (a few MB at most).
+--schema=public is deliberate: it takes all your tables and skips Supabase's
+internal auth/storage schemas that would only cause noise on Neon.
+
+------------------------------------------------------------------------------
+STEP 4 - RESTORE INTO NEON (use the DIRECT string here, not the pooler)
+------------------------------------------------------------------------------
+    pg_restore --no-owner --no-privileges --dbname="postgresql://USER:PASSWORD@ep-XXXXX.aws-us-east-2.aws.neon.tech/neondb" sims-backup.dump
+
+Reading the output:
+  - "role \"anon\" does not exist" / "authenticated" / "service_role" /
+    "supabase_..." -> HARMLESS. Those are Supabase-only roles your app never
+    uses. Tables, enums and data restore anyway.
+  - An error about pgcrypto or uuid-ossp -> run this ONCE in Neon's SQL
+    Editor, then repeat the pg_restore command:
+        CREATE EXTENSION IF NOT EXISTS pgcrypto;
+  - "role postgres does not exist" -> if Neon created your role under another
+    name (e.g. neondb_owner), it is the same harmless category; verify with
+    the counts in Step 5.
+The Neon database is empty, so no --clean / --if-exists is needed.
+
+------------------------------------------------------------------------------
+STEP 5 - VERIFY THE ROW COUNTS (SUPERIMPORTANT - DO NOT SKIP)
+------------------------------------------------------------------------------
+Run VERIFY-COUNTS.sql (in this zip) in the Supabase SQL Editor, note the
+numbers, then run the same file in the Neon SQL Editor. Every number must
+match. Pay special attention to:
+    Student (58), ExamScore, ClassPosition, SubjectPosition,
+    TeacherRemark, PrincipalRemark, AttendanceRecord, Payment,
+    PreviousTermScore, User, _prisma_migrations.
+If a table is off, the dump ran while someone was typing - repeat Steps 3-4
+during a quiet window and compare again.
+
+------------------------------------------------------------------------------
+STEP 6 - POINT THE APP AT NEON
+------------------------------------------------------------------------------
+a) LOCAL .env (C:\Users\Pascal\Documents\mypro\schooldesk-clean\.env):
+   Replace the two database lines - POOLED for DATABASE_URL, DIRECT for
+   DIRECT_URL, plus the performance parameters:
+    DATABASE_URL="postgresql://USER:PASSWORD@ep-XXXXX-pooler.aws-us-east-2.aws.neon.tech/neondb?sslmode=require&pgbouncer=true&connection_limit=5&pool_timeout=30"
+    DIRECT_URL="postgresql://USER:PASSWORD@ep-XXXXX.aws-us-east-2.aws.neon.tech/neondb?sslmode=require"
+   A47's db.ts also adds pgbouncer=true and sslmode=require automatically for
+   any Neon pooled URL - belt and braces, so even a bare URL works.
+
+b) NETLIFY (this is what your live site reads):
+   Netlify -> your site -> Site configuration -> Environment variables ->
+   update BOTH DATABASE_URL and DIRECT_URL with the same two values ->
+   Deploys -> "Clear cache and deploy site".
+   The build itself (npx prisma generate && npx next build) never touches the
+   database, so the deploy cannot fail because of the switch.
+
+c) If you also run the site from your PC: npm run build again after saving
+   .env.
+
+------------------------------------------------------------------------------
+STEP 7 - SMOKE TEST ON NEON
+------------------------------------------------------------------------------
+  1. Log in. Students page shows your 58 students with correct classes.
+  2. Results: open any report card - subject rows, positions ("out of N in
+     school"), remarks, attendance days all print as before.
+  3. Student portal: the same card, identical to the admin printout (A46).
+  4. Take attendance / enter one score and confirm it saves (writes work).
+  5. Rename a test student and confirm nothing breaks (rename cascade OK).
+
+------------------------------------------------------------------------------
+STEP 8 - ROLLBACK AND CLEANUP
+------------------------------------------------------------------------------
+  ROLLBACK = put the old Supabase URLs back into .env and Netlify and
+  redeploy. Supabase was never touched, so nothing is lost. This is why you
+  verify BEFORE switching.
+  CLEANUP = keep Supabase alive (at least paused) for 1 week as a historical
+  backup. After a week of clean operation on Neon you can delete it.
+  The old Supabase tuning advice (port 6543 / transaction pooler) no longer
+  applies on Neon.
+
+------------------------------------------------------------------------------
+COMMON ERRORS AND FIXES
+------------------------------------------------------------------------------
+  "fe_sendauth: no password supplied"   -> password not inside the URL / not
+                                           set with $env:PGPASSWORD.
+  "role anon does not exist" (restore)  -> harmless, see Step 4.
+  "prepared statement s_... already    -> you are hitting the POOLED Neon
+   exists" (in the app logs)             endpoint without pgbouncer=true.
+                                         Add it (Step 6a) or apply A47.
+  Count mismatch in Step 5              -> repeat Steps 3-4 in a quiet window.
+  Neon compute "cold start" (first page
+  after idle takes ~1s longer)          -> normal; Neon suspends idle compute.
+                                           Enable "scale to zero" settings as
+                                           you prefer in Neon's branch page.
+
+==============================================================================
+END - after Step 7 your school runs entirely on Neon, and the connection
+ceiling that produced EMAXCONNSESSION is gone.
+==============================================================================

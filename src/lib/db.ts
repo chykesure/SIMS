@@ -13,6 +13,38 @@ function withSafePoolLimits(url?: string): string | undefined {
   return `${url}${join}connection_limit=5&pool_timeout=30`;
 }
 
+// A47 - Neon migration support (Supabase -> Neon). DATABASE_URL may now be a
+// Neon endpoint. Two things must hold or the app breaks in ways that look
+// random:
+//   * The "-pooler" host is a PgBouncer endpoint in TRANSACTION mode. Prisma
+//     must set pgbouncer=true or queries start failing with
+//     "prepared statement s1 already exists / does not exist" once more than
+//     one query runs in parallel (exactly the class of error EMAXCONNSESSION
+//     used to produce on Supabase).
+//   * Every *.neon.tech endpoint requires TLS. If sslmode is missing the
+//     connection is refused, so add sslmode=require when the caller forgot it.
+// Non-Neon URLs (Supabase, local Postgres, anything else) pass through
+// untouched, so this is safe even if you switch back.
+function appendUrlParam(url: string, key: string, value: string): string {
+  if (new RegExp(`(^|\\?|&)${key}=`).test(url)) return url; // caller-set value wins
+  const join = url.includes("?") ? "&" : "?";
+  return `${url}${join}${key}=${value}`;
+}
+
+function withNeonParams(url?: string): string | undefined {
+  if (!url || !/^postgres(ql)?:\/\//i.test(url)) return url;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (!host.endsWith(".neon.tech")) return url;
+    let next = url;
+    if (host.includes("-pooler")) next = appendUrlParam(next, "pgbouncer", "true");
+    next = appendUrlParam(next, "sslmode", "require");
+    return next;
+  } catch {
+    return url; // unparsable URL - leave it for Prisma to report
+  }
+}
+
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
 }
@@ -27,7 +59,10 @@ export const db =
     log: ['error', 'warn'],
     datasources: {
       db: {
-        url: withSafePoolLimits(process.env.DATABASE_URL),
+        // A47 - withNeonParams first (adds pgbouncer/sslmode for Neon), then
+        // the A43 pool cap. Parameter order is irrelevant: each helper only
+        // appends a parameter when it is not already present.
+        url: withSafePoolLimits(withNeonParams(process.env.DATABASE_URL)),
       },
     },
   })
