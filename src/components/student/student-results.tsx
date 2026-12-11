@@ -97,6 +97,7 @@ interface ResultsData {
   classPosition: number | null
   overallPosition: number | null
   totalStudents: number
+  overallTotalStudents?: number
   studentRecord: StudentRecord | null
   teacherRemark: string
   principalRemark: string
@@ -164,6 +165,14 @@ function ordinal(n: number): string {
   const s = ["th", "st", "nd", "rd"];
   const v = n % 100;
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
+}
+
+/* A45: every score figure prints at exactly 2 decimal places (53.33) —
+   the same formatting the Admin/Teacher printed report card uses, so both
+   printouts always agree. Also kills float dust like 879.9999999999999. */
+function fmt2(n: number | null | undefined): string {
+  const v = Number(n)
+  return Number.isFinite(v) ? v.toFixed(2) : "0.00"
 }
 
 function overallGrade(average: number): { grade: string; color: string } {
@@ -637,6 +646,11 @@ export function StudentResults() {
                 <p className="text-lg font-bold text-blue-600">
                   {data.classPosition ? `${data.classPosition}${getPositionSuffix(data.classPosition)} of ${data.totalStudents}` : 'N/A'}
                 </p>
+                <p className="text-[10px] text-muted-foreground">
+                  {data.overallPosition
+                    ? `Overall: ${data.overallPosition}${getPositionSuffix(data.overallPosition)} of ${data.overallTotalStudents || data.totalStudents} in school`
+                    : 'Overall: —'}
+                </p>
               </div>
             </CardContent>
           </Card>
@@ -707,7 +721,7 @@ export function StudentResults() {
                             <TableCell key={`ca-d-${i}`} className="text-center">{val}</TableCell>
                           ))}
                           <TableCell className="text-center">{score.exam}</TableCell>
-                          <TableCell className="text-center font-bold">{score.total}</TableCell>
+                          <TableCell className="text-center font-bold">{fmt2(score.total)}</TableCell>
                           <TableCell className="text-center">
                             <Badge variant="secondary" className={cn('text-xs', getGradeColor(score.grade))}>
                               {score.grade}
@@ -772,7 +786,7 @@ export function StudentResults() {
                         </div>
                         <div>
                           <p className="text-[10px] text-muted-foreground">Total</p>
-                          <p className="text-sm font-bold">{score.total}</p>
+                          <p className="text-sm font-bold">{fmt2(score.total)}</p>
                         </div>
                       </div>
                       {(score.remark || (score.position && score.subjectTotalStudents)) && (
@@ -937,7 +951,7 @@ export function StudentResults() {
                                 <td key={`ca-rc-${i}`} style={isAlt ? RC.tdAlt : RC.td}>{val}</td>
                               ))}
                               <td style={isAlt ? RC.tdAlt : RC.td}>{sc.exam}</td>
-                              <td style={{ ...(isAlt ? RC.tdAlt : RC.td), fontWeight: 700 }}>{sc.total}</td>
+                              <td style={{ ...(isAlt ? RC.tdAlt : RC.td), fontWeight: 700 }}>{fmt2(sc.total)}</td>
                               <td style={isAlt ? RC.tdAlt : RC.td}>
                                 <span style={RC.gradeBadge(getGradeColor(sc.grade))}>{sc.grade}</span>
                               </td>
@@ -959,7 +973,7 @@ export function StudentResults() {
                             <td key={`ca-tot-rc-${i}`} style={RC.totalRow}>{t}</td>
                           ))}
                           <td style={RC.totalRow}>{data.scores.reduce((s, e) => s + (e.exam || 0), 0)}</td>
-                          <td style={{ ...RC.totalRow, fontWeight: 800, color: primaryColor }}>{data.totalScore}</td>
+                          <td style={{ ...RC.totalRow, fontWeight: 800, color: primaryColor }}>{fmt2(data.totalScore)}</td>
                           <td style={RC.totalRow}></td>
                           <td style={RC.totalRow}></td>
                           <td style={RC.totalRow}></td>
@@ -970,14 +984,14 @@ export function StudentResults() {
 
                   {/* Subjects taken line */}
                   <div style={{ fontSize: 8, color: "#374151", marginBottom: 4, fontStyle: "italic" }}>
-                    Subjects Taken: {data.subjectsTaken} | Total Obtainable: {schoolSettings.totalMax * data.subjectsTaken} | Obtained: {data.totalScore}
+                    Subjects Taken: {data.subjectsTaken} | Total Obtainable: {schoolSettings.totalMax * data.subjectsTaken} | Obtained: {fmt2(data.totalScore)}
                   </div>
 
                   {/* ======== SUMMARY ======== */}
                   <div style={RC.summaryRow}>
                     <div style={RC.summaryCell}>
                       <div style={RC.summaryLabelInline}>Total Score</div>
-                      <div style={RC.summaryValueInline}>{data.totalScore}</div>
+                      <div style={RC.summaryValueInline}>{fmt2(data.totalScore)}</div>
                     </div>
                     <div style={RC.summaryCell}>
                       <div style={RC.summaryLabelInline}>Average</div>
@@ -1026,7 +1040,7 @@ export function StudentResults() {
                       <div style={{ ...RC.positionValue, color: "#b45309" }}>
                         {data.overallPosition ? ordinal(data.overallPosition) : "—"}
                       </div>
-                      <div style={RC.positionSub}>out of {data.totalStudents}</div>
+                      <div style={RC.positionSub}>out of {data.overallTotalStudents || data.totalStudents} in school</div>
                     </div>
                   </div>
 

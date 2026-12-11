@@ -188,32 +188,30 @@ export async function GET(request: Request) {
       });
     }
 
-    // COMPUTE OVERALL POSITION across all class arms
-    const classBase = extractClassBase(cls);
-    if (classBase) {
-      const allArmRecords = await db.studentRecord.findMany({
-        where: {
-          tenantId,
-          session,
-          term,
-          class: { startsWith: classBase },
-        },
-        orderBy: { totalScore: "desc" },
-      });
+    // COMPUTE OVERALL POSITION across the WHOLE SCHOOL (A45)
+    // Was: ranked only across the class ARMS of the same class level
+    // (e.g. "SSS 3 A" vs "SSS 3 B"). Now EVERY student holding a record for
+    // this session+term is ranked by AVERAGE, which is fair across classes
+    // with different subject counts; equal averages share the same rank.
+    const allSchoolRecords = await db.studentRecord.findMany({
+      where: { tenantId, session, term },
+      orderBy: { average: "desc" },
+    });
 
-      let overallPos = 1;
-      for (let i = 0; i < allArmRecords.length; i++) {
-        if (i > 0 && allArmRecords[i].totalScore < allArmRecords[i - 1].totalScore) {
-          overallPos = i + 1;
-        }
-
-        await db.studentRecord.update({
-          where: { id: allArmRecords[i].id },
-          data: {
-            overallPosition: overallPos,
-          },
-        });
+    let overallPos = 1;
+    for (let i = 0; i < allSchoolRecords.length; i++) {
+      const cur = Math.round((allSchoolRecords[i].average || 0) * 100) / 100;
+      if (i > 0) {
+        const prev = Math.round((allSchoolRecords[i - 1].average || 0) * 100) / 100;
+        if (cur < prev) overallPos = i + 1;
       }
+
+      await db.studentRecord.update({
+        where: { id: allSchoolRecords[i].id },
+        data: {
+          overallPosition: overallPos,
+        },
+      });
     }
 
     // Fetch all created records

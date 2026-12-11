@@ -836,31 +836,19 @@ export default function ResultView() {
         setRecords(filteredRecs);
       }
 
-      const classBase = extractClassBase(selectedClass);
-      if (classBase) {
-        const allRes = await fetch(`/api/results?${new URLSearchParams({ session: selectedSession, term: selectedTerm })}`);
-        if (allRes.ok) {
-          const allRecs: StudentRecord[] = await allRes.json();
-
-          // Also filter overall results by active students
-          const allStudentsRes2 = await fetch(`/api/students`);
-          const activeNames = new Set<string>();
-          if (allStudentsRes2.ok) {
-            const allStudents = await allStudentsRes2.json();
-            for (const s of allStudents) {
-              if (s.fullname) activeNames.add((s.fullname || "").toLowerCase());
-            }
-          }
-
-          setOverallTotalStudents(
-            new Set(
-              allRecs
-                .filter((r) => extractClassBase(r.class) === classBase && activeNames.has((r.fullname || "").toLowerCase()))
-                .map((r) => r.fullname)
-            ).size
-          );
-        }
+      // A45 — Overall Position denominator = ACTIVE students in the WHOLE
+      // SCHOOL (the school's "out of 58"), exactly the live rule the student
+      // portal uses, so both portals always agree. It was wrongly scoped to
+      // the selected class before, so sheets showed the class size instead.
+      const allStudentsRes2 = await fetch(`/api/students`);
+      let overallTotal = 0;
+      if (allStudentsRes2.ok) {
+        const allStudents = await allStudentsRes2.json();
+        overallTotal = allStudents.filter(
+          (s: { status?: string }) => (s.status || "active") === "active"
+        ).length;
       }
+      setOverallTotalStudents(overallTotal);
     } catch { toast.error("Network error"); }
     finally { setComputing(false); setLoading(false); }
   }, [selectedSession, selectedClass, selectedTerm]);
@@ -1905,7 +1893,7 @@ export default function ResultView() {
                                     <span style={{ color: "#dc2626", fontWeight: 700, fontSize: 8 }}>ABS</span>
                                   ) : sc.exam}
                                 </td>
-                                <td style={{ ...(isAlt ? RC.tdAlt : RC.td), fontWeight: 700 }}>{sc.total}</td>
+                                <td style={{ ...(isAlt ? RC.tdAlt : RC.td), fontWeight: 700 }}>{fmt2(sc.total)}</td>
 
                                 {/* ===== CUMULATIVE CELLS (Option E) ===== */}
                                 {isCumulative && (
@@ -1918,7 +1906,7 @@ export default function ResultView() {
                                     ))}
                                     {/* Current term actual */}
                                     <td className="cum-cell" style={{ ...cumStyle, fontWeight: 800 }}>
-                                      {sc.total}
+                                      {fmt2(sc.total)}
                                     </td>
                                     {/* Cumulative Total (raw sum before division) */}
                                     <td className="cum-cell cum-total-cell" style={{ ...cumStyle, fontWeight: 800, color: "#065f46" }}>
@@ -1963,7 +1951,7 @@ export default function ResultView() {
                               <td key={`ca-tot-${i}`} style={RC.totalRow}>{fmt(t)}</td>
                             ))}
                             <td style={RC.totalRow}>{fmt(columnTotals_calc.examTotal)}</td>
-                            <td style={{ ...RC.totalRow, fontWeight: 800, color: pc }}>{fmt(studentTotalFromScores)}</td>
+                            <td style={{ ...RC.totalRow, fontWeight: 800, color: pc }}>{fmt2(studentTotalFromScores)}</td>
 
                             {/* ===== CUMULATIVE TOTALS ROW ===== */}
                             {isCumulative && (
@@ -2009,7 +1997,7 @@ export default function ResultView() {
                   {/* Subjects taken line */}
                   {visibility.subjectsTakenLine && (
                     <div style={{ fontSize: 8, color: "#374151", marginBottom: 4, fontStyle: "italic" }}>
-                      Subjects Taken: {subjectsTakenFromScores} | Total Obtainable: {schoolSettings.totalMax * subjectsTakenFromScores} | Obtained: {fmt(isCumulative ? cumGrandTotal : studentTotalFromScores)}
+                      Subjects Taken: {subjectsTakenFromScores} | Total Obtainable: {schoolSettings.totalMax * subjectsTakenFromScores} | Obtained: {fmt2(isCumulative ? cumGrandTotal : studentTotalFromScores)}
                     </div>
                   )}
 
@@ -2035,7 +2023,7 @@ export default function ResultView() {
                         <div style={RC.summaryCell}>
                           <div style={RC.summaryLabelInline}>Total Score</div>
                           <div style={RC.summaryValueInline}>
-                            {fmt(displayTotalScore)}
+                            {fmt2(displayTotalScore)}
                             {isCumulative && hasMissingTerms && (
                               <sup style={{ fontSize: 7, color: "#b45309", marginLeft: 2 }}>(cumul.)</sup>
                             )}

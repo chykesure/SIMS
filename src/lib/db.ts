@@ -32,7 +32,12 @@ export const db =
     },
   })
 
-if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = db
+// A44 - cache the singleton in EVERY environment, not just dev. In production
+// the server runtime can reload this module (cold starts / per-route bundles);
+// without the global cache each reload built a NEW PrismaClient with its own
+// pool, quietly multiplying connections past Supabase's session-mode ceiling
+// (EMAXCONNSESSION pool_size 15) even though the code "looked" shared.
+globalForPrisma.prisma = db
 
 // Handle hot reload — close old connections
 if (process.env.NODE_ENV === 'development') {

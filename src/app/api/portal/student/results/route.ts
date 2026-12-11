@@ -174,6 +174,7 @@ export async function GET(request: Request) {
           classPosition: null,
           overallPosition: null,
           totalStudents: 0,
+          overallTotalStudents: 0,
           teacherRemark: "",
           principalRemark: "",
           attendance: null,
@@ -184,8 +185,9 @@ export async function GET(request: Request) {
     const resultSession = session || examScores[0].session;
     const resultTerm = term || examScores[0].term;
 
-    // Calculate totals
-    const totalScore = examScores.reduce((sum, s) => sum + s.total, 0);
+    // Calculate totals (A45: round to 2dp — summing floats like 88.4 can
+    // produce 879.9999999999999, which must never reach the screen)
+    const totalScore = Math.round(examScores.reduce((sum, s) => sum + s.total, 0) * 100) / 100;
     const subjectsTaken = examScores.length;
     const average = subjectsTaken > 0 ? Math.round((totalScore / subjectsTaken) * 100) / 100 : 0;
 
@@ -301,6 +303,13 @@ export async function GET(request: Request) {
       studentId: student.id,
     });
 
+    // A45 — Overall Position denominator: ACTIVE students in the WHOLE
+    // SCHOOL (the school's "out of 58"), exactly the live rule the
+    // Admin/Teacher results page uses, so both portals always agree.
+    const overallTotalStudents = await db.student.count({
+      where: { tenantId, status: "active" },
+    });
+
     return NextResponse.json({
       success: true,
       data: {
@@ -318,6 +327,7 @@ export async function GET(request: Request) {
         classPosition: studentRecord?.classPosition || classPosition?.position || null,
         overallPosition: studentRecord?.overallPosition || classPosition?.overallPosition || null,
         totalStudents: studentRecord?.totalStudents || classPosition?.totalStudents || 0,
+        overallTotalStudents,
         studentRecord: studentRecord
           ? {
               attendance: studentRecord.attendance,
